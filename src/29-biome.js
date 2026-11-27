@@ -91,7 +91,9 @@ function setBiomeLook(B, instant) {
   SH.uWat.value.fromArray(b.wat); SH.uWatA.value.fromArray(b.watA); SH.uWatB.value.fromArray(b.watB); SH.uWind.value = b.sway;
   const f = MAT.fall.uniforms; f.uFP.value.fromArray(b.fall); f.uFA.value.fromArray(b.fallA); f.uFB.value.fromArray(b.fallB);
   setWeather(b.wx, instant);
-  const m = B.mirrored, p = b.moonPos; LT.moon.position.set(m ? p[2] : p[0], p[1], m ? p[0] : p[2]); LT.moon.target.position.set(0, 0, 0);
+  const m = B.mirrored, p = b.moonPos;
+  LT.moonDir.set(m ? p[2] : p[0], p[1], m ? p[0] : p[2]);
+  LT.moon.position.copy(LT.moonDir); LT.moon.target.position.set(0, 0, 0);
   applyLook(LOOK.cur);
 }
 function updateBiomeLook(dt) {

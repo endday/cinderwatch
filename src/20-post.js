@@ -1,10 +1,13 @@
 
 const R = {
   renderer: null, scene: null, cam: null, canvas: null,
-  dw: 2, dh: 2, iw: 2, ih: 2, maxIH: 620, maxPix: 690000, quality: 1, cssW: 2, cssH: 2, safe: [0, 0, 0, 0], lite: 0, opt: !HASH.noopt,
+  dw: 2, dh: 2, iw: 2, ih: 2, maxIH: 620, maxPix: 690000, quality: 1,
+  cssW: 2, cssH: 2, physW: 2, physH: 2, rot: 0, rotDir: 1, isMobile: false,
+  safe: [0, 0, 0, 0], safeCss: [0, 0, 0, 0], lite: 0, opt: !HASH.noopt,
   viewH: 27, fitW: 45, fitTall: 33, shiftY: 0, px: 0.04,
   sub: new THREE.Vector2(), ditherOfs: new THREE.Vector2(),
   focusZ: 60, fade: 0, exposure: 1.0,
+  fogTex: null, fogInfo: new THREE.Vector4(-38.4, -38.4, 0, 14.5),
   rt: {}, mats: {}, fsScene: null, fsCam: null, fsMesh: null,
   NL: 12, lightPos: [], lightCol: [],
 };
@@ -39,16 +42,18 @@ function initRenderer() {
   g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
   R.fsScene = new THREE.Scene(); R.fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   R.fsMesh = new THREE.Mesh(g, null); R.fsMesh.frustumCulled = false; R.fsScene.add(R.fsMesh);
+  const fb = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  fb.needsUpdate = true; R.fogTex = fb;
 
   const M = R.mats;
   M.atmo = fsMat(`
 precision highp float;
 varying vec2 vUv;
-uniform sampler2D tColor; uniform sampler2D tDepth;
+uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tFog;
 uniform mat4 uInvVP; uniform vec3 uCamDir; uniform vec2 uPx; uniform float uTime;
 uniform vec3 uLightPos[${R.NL}]; uniform vec3 uLightCol[${R.NL}];
 uniform vec3 uMistAmb; uniform vec4 uMist;
-uniform vec3 uAO;
+uniform vec3 uAO; uniform vec4 uFogInfo;
 uniform vec2 uDither; uniform vec2 uWind;
 ${GLSL_BAYER}
 vec3 wpos(vec2 uv, float d){ vec4 p = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
@@ -57,6 +62,7 @@ float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
 void main(){
   vec3 col = texture2D(tColor, vUv).rgb;
   float d = texture2D(tDepth, vUv).x;
+  float fogVis = 1.0;
   if (d < 0.9999) {
     vec3 P = wpos(vUv, d);
     float dr = texture2D(tDepth, vUv + vec2(uPx.x, 0.0)).x, dl = texture2D(tDepth, vUv - vec2(uPx.x, 0.0)).x;
@@ -80,12 +86,23 @@ void main(){
     vec3 L = uMistAmb; vec3 Pm = P + vec3(0.0, 0.35, 0.0);
     for (int i = 0; i < ${R.NL}; i++) { vec3 dv = uLightPos[i] - Pm; L += uLightCol[i] / (dot(dv, dv) + 2.0); }
     col = mix(col, L * uMist.w, f);
+    if (uFogInfo.z > 0.0001) {
+      vec2 fuv = (P.xz - uFogInfo.xy) * uFogInfo.z;
+      vec2 fg = (fuv.x >= 0.0 && fuv.x <= 1.0 && fuv.y >= 0.0 && fuv.y <= 1.0)
+        ? texture2D(tFog, fuv).rg
+        : vec2(0.0, 0.0);
+      float fn = (vn(P.xz * 0.24 + uWind * 1.4) - 0.5) * 0.22;
+      float expV = smoothstep(0.06, 0.36, fg.r + fn * 0.35);
+      float liveV = smoothstep(0.10, 0.72, fg.g + fn);
+      fogVis = mix(expV * 0.34, 1.0, liveV);
+      col *= fogVis;
+    }
   }
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col, fogVis);
 }`, {
-    tColor: { value: null }, tDepth: { value: null }, uInvVP: { value: new THREE.Matrix4() }, uCamDir: { value: new THREE.Vector3() }, uPx: { value: new THREE.Vector2() }, uTime: SH.uTime,
+    tColor: { value: null }, tDepth: { value: null }, tFog: { value: R.fogTex }, uInvVP: { value: new THREE.Matrix4() }, uCamDir: { value: new THREE.Vector3() }, uPx: { value: new THREE.Vector2() }, uTime: SH.uTime,
     uLightPos: { value: R.lightPos }, uLightCol: { value: R.lightCol }, uMistAmb: { value: new THREE.Vector3(0.05, 0.08, 0.14) }, uMist: { value: new THREE.Vector4(-0.3, 0.42, 0.75, 0.1) },
-    uAO: { value: new THREE.Vector3(1.0, 18, 0.7) }, uDither: { value: R.ditherOfs }, uWind: { value: new THREE.Vector2() },
+    uAO: { value: new THREE.Vector3(1.0, 18, 0.7) }, uFogInfo: { value: R.fogInfo }, uDither: { value: R.ditherOfs }, uWind: { value: new THREE.Vector2() },
   });
 
   M.dof = fsMat(`
@@ -98,14 +115,15 @@ ${GLSL_BAYER}
 float cocAt(float d){ float z = d - uDof.x; return z > 0.0 ? clamp((z - uDof.y) / uDof.z, 0.0, 1.0) * uDof.w : clamp((-z - uNear.x) / uNear.y, 0.0, 1.0) * uDof.w * uNear.z; }
 void main(){
   float dc = texture2D(tDepth, vUv).x, cc = cocAt(dc);
-  vec3 col = texture2D(tColor, vUv).rgb; float tot = 1.0;
+  vec4 tc0 = texture2D(tColor, vUv);
+  vec3 col = tc0.rgb; float fogVis = tc0.a; float tot = 1.0;
   if (cc < uNear.w) {
     float near = 0.0;
     for (int i = 0; i < 8; i++) {
       float a = float(i) * 0.7853982; vec2 o = vec2(cos(a), sin(a)) * uPx * uDof.w * (mod(float(i), 2.0) < 0.5 ? 0.95 : 0.5);
       float sd = texture2D(tDepth, vUv + o).x; if (sd < dc) near = max(near, cocAt(sd));
     }
-    if (near < 0.5) { gl_FragColor = vec4(col, 1.0); return; }
+    if (near < 0.5) { gl_FragColor = vec4(col, fogVis); return; }
   }
   float rad = 0.75, ang = bayer4(gl_FragCoord.xy + uDither) * 6.2831853;
   for (int i = 0; i < 40; i++) {
@@ -117,7 +135,7 @@ void main(){
     col += mix(col / tot, texture2D(tColor, tc).rgb, m); tot += 1.0;
     rad += 1.35 / rad; if (rad > uDof.w) break;
   }
-  gl_FragColor = vec4(col / tot, 1.0);
+  gl_FragColor = vec4(col / tot, fogVis);
 }`, { tColor: { value: null }, tDepth: { value: null }, uPx: { value: new THREE.Vector2() }, uDof: { value: new THREE.Vector4(0.3, 0.02, 0.06, 9) }, uNear: { value: new THREE.Vector4(0.05, 0.04, 0.5, 0.25) }, uDither: { value: R.ditherOfs } });
 
   M.bright = fsMat(`
@@ -146,8 +164,10 @@ uniform vec3 uLift; uniform vec2 uDither; uniform vec2 uRes;
 ${GLSL_BAYER}
 vec3 filmic(vec3 x){ x = max(x, 0.0); return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main(){
-  vec3 c = texture2D(tColor, vUv).rgb;
-  c += texture2D(tBloomA, vUv).rgb * uBloom.x + texture2D(tBloomB, vUv).rgb * uBloom.y;
+  vec4 tc = texture2D(tColor, vUv);
+  vec3 c = tc.rgb;
+  float fogVis = tc.a;
+  c += (texture2D(tBloomA, vUv).rgb * uBloom.x + texture2D(tBloomB, vUv).rgb * uBloom.y) * smoothstep(0.02, 0.32, fogVis);
   c *= uGrade.x;
   vec2 q = (vUv - 0.5) * vec2(1.0, 0.92);
   float vig = smoothstep(0.9, 0.3, length(q) * 1.25);
@@ -155,7 +175,7 @@ void main(){
   c = filmic(c);
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, uGrade.y);
-  c += uLift * (1.0 - smoothstep(0.0, 0.3, l)) * mix(0.55, 1.0, vig);
+  c += uLift * (1.0 - smoothstep(0.0, 0.3, l)) * mix(0.55, 1.0, vig) * smoothstep(0.0, 0.25, fogVis);
   c = pow(c, vec3(1.0 / 2.2)) * uGrade.w;
   float b = bayer8(gl_FragCoord.xy + uDither);
   c = floor(c * uBloom.z + b) / uBloom.z;
@@ -181,11 +201,61 @@ void main(){
 }`, { tColor: { value: null }, uTex: { value: new THREE.Vector2() }, uOut: { value: new THREE.Vector2() }, uSub: { value: R.sub }, uGrain: { value: 0.035 }, uSeed: { value: 0 } });
 }
 
+function detectMobile() {
+  if (typeof window === 'undefined') return false;
+  const coarse = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  const ua = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const touchSmall = ('ontouchstart' in window) && Math.min(window.innerWidth || 999, window.innerHeight || 999) <= 920;
+  return coarse || ua || touchSmall;
+}
+
+function computeRotation(physW, physH) {
+  if (HASH.rotate === '0') return 0;
+  if (HASH.rotate === '1') return 1;
+  if (HASH.rotate === '-1') return -1;
+  if (R.isMobile && physH > physW) return R.rotDir === -1 ? -1 : 1;
+  return 0;
+}
+
+function clientToGame(cx, cy) {
+  if (R.rot === 1) return [cy, R.physW - cx];
+  if (R.rot === -1) return [R.physH - cy, cx];
+  return [cx, cy];
+}
+
 function resizeRenderer() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const dw = Math.max(8, Math.floor(window.innerWidth * dpr)), dh = Math.max(8, Math.floor(window.innerHeight * dpr));
-  R.dw = dw; R.dh = dh; R.dpr = dpr; R.cssW = dw / dpr; R.cssH = dh / dpr;
-  { const el = document.getElementById('safe'), cs = el ? getComputedStyle(el) : null, v = k => cs ? Math.round((parseFloat(cs[k]) || 0) * dpr) : 0; R.safe = [v('paddingLeft'), v('paddingTop'), v('paddingRight'), v('paddingBottom')]; }
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  const physW = Math.max(8, Math.round(vv ? vv.width : (window.innerWidth || 1280)));
+  const physH = Math.max(8, Math.round(vv ? vv.height : (window.innerHeight || 720)));
+  R.isMobile = detectMobile();
+  R.physW = physW;
+  R.physH = physH;
+  R.rot = computeRotation(physW, physH);
+
+  const logW = R.rot ? physH : physW;
+  const logH = R.rot ? physW : physH;
+  const st = document.getElementById('stage');
+  if (st && st.style) {
+    st.style.width = logW + 'px';
+    st.style.height = logH + 'px';
+    st.style.transform = R.rot === 1
+      ? 'translate(' + physW + 'px, 0px) rotate(90deg)'
+      : (R.rot === -1 ? 'translate(0px, ' + physH + 'px) rotate(-90deg)' : 'none');
+  }
+
+  const dw = Math.max(8, Math.floor(logW * dpr)), dh = Math.max(8, Math.floor(logH * dpr));
+  R.dw = dw; R.dh = dh; R.dpr = dpr; R.cssW = logW; R.cssH = logH;
+  {
+    const el = document.getElementById('safe');
+    const cs = el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    const pv = k => cs ? (parseFloat(cs[k]) || 0) : 0;
+    const sL = pv('paddingLeft'), sT = pv('paddingTop'), sR = pv('paddingRight'), sB = pv('paddingBottom');
+    R.safeCss = R.rot === 1
+      ? [sT, sR, sB, sL]
+      : (R.rot === -1 ? [sB, sL, sT, sR] : [sL, sT, sR, sB]);
+    R.safe = R.safeCss.map(v => Math.round(v * dpr));
+  }
   R.renderer.setSize(dw, dh, false);
   const texel = Math.max(2, Math.sqrt(dw * dh / R.maxPix), Math.min(dw, dh) / R.maxIH);
   let ih = Math.round(dh / texel * R.quality);
@@ -222,7 +292,8 @@ function renderFrame() {
   r.setRenderTarget(T.scene); r.render(R.scene, cam);
   const px = M.atmo.uniforms.uPx.value.set(1 / R.iw, 1 / R.ih);
   let u = M.atmo.uniforms;
-  u.tColor.value = T.scene.texture; u.tDepth.value = T.scene.depthTexture;
+  u.tColor.value = T.scene.texture; u.tDepth.value = T.scene.depthTexture; u.tFog.value = R.fogTex;
+  R.fogInfo.z = (G.phase === 'play' || G.phase === 'defeat') ? (1 / (typeof FOG !== 'undefined' && FOG.winSpan ? FOG.winSpan : 76.8)) : 0;
   _ivp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).invert(); u.uInvVP.value.copy(_ivp);
   cam.getWorldDirection(u.uCamDir.value);
   u.uAO.value.y = 0.85 / R.px;

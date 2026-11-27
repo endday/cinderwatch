@@ -1,24 +1,18 @@
 
 const LT = {
-  hemi: null, moon: null, fill: null, beacon: null, spots: [], towers: [], flashes: [], torches: [], env: [], envSrc: [], envK: 0,
-  beaconBase: 1500, beaconMul: 1, beaconLevel: 1, bp: new THREE.Vector3(), tick: 0, shadowsAt: -1, beaconGutter: 0, beaconOn: 1, cold: 0, emitters: [], spotTimer: 0,
+  hemi: null, moon: null, moonDir: new THREE.Vector3(14, 44, -34), fill: null, beacon: null, flashes: [], torches: [], env: [], envSrc: [], envK: 0,
+  beaconBase: 1500, beaconMul: 1, beaconLevel: 1, bp: new THREE.Vector3(), tick: 0, shadowsAt: -1, beaconGutter: 0, beaconOn: 1, cold: 0,
 };
 function initLights() {
   const S = R.scene;
   LT.hemi = new THREE.HemisphereLight(0x6d83bd, 0x1c1f2a, 1.15); S.add(LT.hemi);
   const sm = window.matchMedia && matchMedia('(pointer: coarse)').matches ? .75 : 1;
   const moon = LT.moon = new THREE.DirectionalLight(0xa9c0f6, 1.55); moon.castShadow = true; moon.shadow.mapSize.set(2048 * sm, 2048 * sm);
-  const sc = moon.shadow.camera; sc.left = -31; sc.right = 31; sc.top = 31; sc.bottom = -31; sc.near = 5; sc.far = 130; moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.06;
+  const sc = moon.shadow.camera; sc.left = -25; sc.right = 25; sc.top = 25; sc.bottom = -25; sc.near = 5; sc.far = 140; moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.06;
   S.add(moon); S.add(moon.target);
   LT.fill = new THREE.DirectionalLight(0x4a5f96, 0.3); LT.fill.position.set(30, 14, 34); S.add(LT.fill);
   const b = LT.beacon = new THREE.PointLight(0xff8a3a, 0, 80, 2); b.castShadow = true; b.shadow.mapSize.set(1024 * sm, 1024 * sm);
   b.shadow.camera.near = .5; b.shadow.camera.far = 80; b.shadow.bias = -0.004; b.shadow.normalBias = 0.05; S.add(b);
-  for (let i = 0; i < 3; i++) {
-    const s = new THREE.SpotLight(0xff9646, 0, 17, 1.12, .85, 2); s.castShadow = true; s.shadow.mapSize.set(1024 * sm, 1024 * sm);
-    s.shadow.camera.near = .4; s.shadow.camera.far = 18; s.shadow.bias = -0.0025; s.shadow.normalBias = 0.04;
-    s.position.set(0, 4, 0); S.add(s); S.add(s.target); LT.spots.push({ l: s, owner: null, fade: 0, want: null });
-  }
-  for (let i = 0; i < 12; i++) { const l = new THREE.PointLight(0xff9646, 0, 11, 2); S.add(l); LT.towers.push(l); }
   for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xffc070, 0, 22, 2); S.add(l); LT.flashes.push({ l, t: 1, dur: 1, i0: 0 }); }
   for (let i = 0; i < 5; i++) { const l = new THREE.PointLight(0xff9a50, 0, 7, 2); S.add(l); LT.torches.push({ l, owner: null, cur: 0 }); }
   for (let i = 0; i < 3; i++) { const l = new THREE.PointLight(0xff5a1e, 0, 9, 2); S.add(l); LT.env.push(l); }
@@ -29,7 +23,6 @@ function scheduleShadows(busy) {
   set(LT.moon, busy || f === 0);
   if (f === 1 || all) LT.beacon.position.copy(LT.bp);
   set(LT.beacon, f === 1);
-  set(LT.spots[0].l, f === 0); set(LT.spots[1].l, f === 2); set(LT.spots[2].l, f === 2);
 }
 function lightFlash(x, y, z, color, intensity, dur, range = 24) {
   let best = LT.flashes[0];
@@ -37,45 +30,22 @@ function lightFlash(x, y, z, color, intensity, dur, range = 24) {
   best.l.position.set(x, y, z); best.l.color.set(color); best.l.distance = range; best.i0 = intensity; best.t = 0; best.dur = dur; best.l.intensity = intensity;
 }
 function updateLights(dt, t, focusX, focusZ) {
+  if (LT.moon) {
+    const sx = Math.round(focusX), sz = Math.round(focusZ);
+    LT.moon.target.position.set(sx, 0, sz);
+    LT.moon.position.set(sx + LT.moonDir.x, LT.moonDir.y, sz + LT.moonDir.z);
+    LT.moon.target.updateMatrixWorld();
+  }
   LT.beaconGutter = Math.max(0, LT.beaconGutter - dt * 1.6);
   const flick = .86 + .1 * n1(t * 6.3, 1) + .06 * n1(t * 17, 2);
   const lvl = LT.beaconLevel * LT.beaconOn * (1 - .55 * LT.beaconGutter * (0.6 + .4 * Math.sin(t * 40)));
-  LT.beacon.intensity = LT.beaconBase * LT.beaconMul * (.35 + .65 * lvl) * (lvl > 0.001 ? 1 : 0) * flick * LT.beaconOn;
+  const nearBeacon = !!(LT.beaconPos && dist2(focusX, focusZ, LT.beaconPos.x, LT.beaconPos.z) < 78 * 78);
+  LT.beacon.intensity = nearBeacon ? (LT.beaconBase * LT.beaconMul * (.35 + .65 * lvl) * (lvl > 0.001 ? 1 : 0) * flick * LT.beaconOn) : 0;
   if (LT.beaconPos) LT.bp.set(LT.beaconPos.x + n1(t * 5, 3) * .1, LT.beaconPos.y + .5 + n1(t * 4, 4) * .08, LT.beaconPos.z + n1(t * 5, 5) * .1);
   for (const f of LT.flashes) { if (f.t < 1) { f.t += dt / f.dur; const k = Math.max(0, 1 - f.t); f.l.intensity = f.i0 * k * k; } else f.l.intensity = 0; }
-  LT.spotTimer -= dt;
-  if (LT.spotTimer <= 0) {
-    LT.spotTimer = .4;
-    const lit = LT.emitters.filter(e => e && e.alive && e.on > .5 && e.spot);
-    const key = e => dist2(e.x, e.z, focusX, focusZ) - (e._spot > .2 ? 12 : 0);
-    lit.sort((a, b) => key(a) - key(b));
-    const want = lit.slice(0, 3);
-    for (const s of LT.spots) s.want = (s.owner && want.includes(s.owner)) ? s.owner : null;
-    for (const e of want) if (!LT.spots.some(s => s.want === e)) { const s = LT.spots.find(s => !s.want); if (s) s.want = e; }
-  }
-  for (const e of LT.emitters) if (e) e._spot = 0;
-  for (const s of LT.spots) {
-    if (s.owner && (!s.owner.alive || s.owner.on < .05)) { if (s.want === s.owner) s.want = null; }
-    if (s.owner !== s.want) { s.fade = Math.max(0, s.fade - dt * 4); if (s.fade <= 0) s.owner = s.want; }
-    else if (s.owner) s.fade = Math.min(1, s.fade + dt * 3);
-    const e = s.owner;
-    if (e) {
-      e._spot = s.fade;
-      s.l.position.set(e.x, e.y + .25, e.z); s.l.target.position.set(e.x + (e.dx || 0) * 1.2, e.y - 3, e.z + (e.dz || 0) * 1.2);
-      s.l.color.setRGB(e.r, e.g, e.b); s.l.intensity = e.I * e.on * (e.fl || 1) * s.fade * 1.25;
-    } else s.l.intensity = 0;
-  }
   for (let i = 0; i < LT.env.length; i++) {
     const l = LT.env[i], e = LT.envSrc[i];
     if (e && LT.envK > .01) { l.position.set(e.x, e.y, e.z); l.color.setHex(e.c); l.distance = e.d; l.intensity = e.I * LT.envK * (e.flick ? .82 + .18 * n1(t * 1.7 + i * 5, i + 11) : 1); } else l.intensity = 0;
-  }
-  for (let i = 0; i < LT.towers.length; i++) {
-    const l = LT.towers[i], e = LT.emitters[i];
-    if (e && e.alive) {
-      e.fl = .86 + .1 * n1(t * 7 + e.seed, e.seed) + .05 * n1(t * 19 + e.seed, e.seed + 1);
-      l.position.set(e.x, e.y, e.z); l.color.setRGB(e.r, e.g, e.b); l.distance = e.range;
-      l.intensity = e.I * e.on * e.fl * (1 - .68 * (e._spot || 0));
-    } else l.intensity = 0;
   }
 }
 function updateTorchLights(dt, cands, focusX, focusZ) {
@@ -98,10 +68,9 @@ function updateTorchLights(dt, cands, focusX, focusZ) {
 }
 function collectMistLights() {
   let k = 0; const put = (l, gain) => { if (k >= R.NL) return; R.lightPos[k].copy(l.position); R.lightCol[k].set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.intensity * gain); k++; };
-  put(LT.beacon, .05);
+  if (LT.beacon && LT.beacon.intensity > 0) put(LT.beacon, .05);
   for (const f of LT.flashes) put(f.l, .06);
-  const tw = LT.towers.filter(l => l.intensity > 0).sort((a, b) => b.intensity - a.intensity);
-  for (const l of tw) put(l, .16);
+  for (const s of LT.torches) if (s.l.intensity > 0) put(s.l, .16);
   for (const l of LT.env) if (l.intensity > 0) put(l, .1);
   for (; k < R.NL; k++) R.lightCol[k].set(0, 0, 0);
 }

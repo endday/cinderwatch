@@ -1,5 +1,18 @@
 
-const BH = 18, CHUNK = 6, NCH = 6, CELL = 0.5, ROAD_HALF = 1.25, PATH_STEP = 0.3;
+const BH = 96, CHUNK = 16, NCH = 12, CELL = 0.8, ROAD_HALF = 1.6, PATH_STEP = 1.2;
+const CHUNK_LOAD_R = 2, CHUNK_UNLOAD_R = 3;
+
+const POI_META = {
+  keep:       { key: 'keep',       name: '北境堡垒',   r: 11.0, flatR: 9.5,  clearR: 12.8 },
+  arena:      { key: 'arena',      name: '仪式竞技场', r: 11.5, flatR: 10.0, clearR: 13.0 },
+  cathedral:  { key: 'cathedral',  name: '破败教堂',   r: 9.2,  flatR: 8.2,  clearR: 11.2 },
+  courtyard:  { key: 'courtyard',  name: '废弃哨所',   r: 8.8,  flatR: 7.8,  clearR: 10.6 },
+  graveyard:  { key: 'graveyard',  name: '古代陵墓',   r: 8.0,  flatR: 6.8,  clearR: 9.5 },
+  crossroads: { key: 'crossroads', name: '荒野驿站',   r: 7.0,  flatR: 5.8,  clearR: 8.4 },
+  ruinTower:  { key: 'ruinTower',  name: '残破高塔',   r: 7.2,  flatR: 6.0,  clearR: 8.8 },
+  sanctum:    { key: 'sanctum',    name: '远古圣坛',   r: 7.2,  flatR: 6.0,  clearR: 8.8 },
+  cave:       { key: 'cave',       name: '幽暗洞窟',   r: 7.0,  flatR: 5.6,  clearR: 8.6 },
+};
 
 function segDist(px, pz, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
@@ -31,6 +44,7 @@ function resample(raw, step) {
   for (let i = 1; i < raw.length; i++) {
     let ax = raw[i - 1][0], az = raw[i - 1][1]; const bx = raw[i][0], bz = raw[i][1];
     let seg = Math.hypot(bx - ax, bz - az);
+    if (seg < 1e-6) continue;
     while (acc + seg >= step) {
       const t = (step - acc) / seg; ax = ax + (bx - ax) * t; az = az + (bz - az) * t; out.push([ax, az]);
       seg = Math.hypot(bx - ax, bz - az); acc = 0;
@@ -54,143 +68,254 @@ function polyMinDist(poly, x, z, i0 = 0, i1 = poly.length - 1) {
   return [best, bi];
 }
 
-function tryRoad(rng) {
-  const zc = rng.range(-6.5, 9), kx = rng.range(0.5, 10.5);
-  const way = [[-17.6, zc], [-12.0, zc]];
-  const endA = [kx, -6.2], endB = [kx, -11.4];
-  let cur = way[1], dir = 0;
-  const nMid = rng.int(4, 7);
-  const clearOf = (p, upto) => { for (let i = 0; i < upto; i++) if (segDist(p[0], p[1], way[i][0], way[i][1], way[i + 1][0], way[i + 1][1]) < 6.2) return false; return true; };
-  for (let k = 0; k < nMid; k++) {
-    let ok = false;
-    for (let t = 0; t < 30 && !ok; t++) {
-      const a = dir + rng.range(-2.3, 2.3), len = rng.range(5.5, 11.5);
-      const p = [cur[0] + Math.cos(a) * len, cur[1] + Math.sin(a) * len];
-      if (p[0] < -10.5 || p[0] > 14.2 || p[1] < -6.5 || p[1] > 14.2) continue;
-      if (p[0] + p[1] > 24) continue;
-      if (Math.abs(p[0] - kx) < 6.5 && p[1] < -4) continue;
-      if (!clearOf(p, way.length - 2)) continue;
-      let bad = false;
-      for (let i = 0; i < way.length - 2 && !bad; i++) {
-        if (segInter(cur, p, way[i], way[i + 1]) >= 0) bad = true;
-        for (let u = 0.25; u <= 1 && !bad; u += 0.25) if (segDist(cur[0] + (p[0] - cur[0]) * u, cur[1] + (p[1] - cur[1]) * u, way[i][0], way[i][1], way[i + 1][0], way[i + 1][1]) < 5.6) bad = true;
-      }
-      if (bad) continue;
-      way.push(p); dir = Math.atan2(p[1] - cur[1], p[0] - cur[0]); cur = p; ok = true;
-    }
-    if (!ok) return null;
-  }
-  way.push(endA, endB);
-  let poly = relax(catmull(way, PATH_STEP), 10);
-  poly = resample(poly, PATH_STEP);
-  poly[poly.length - 1] = [kx, -11.4];
-  const n = poly.length, L = (n - 1) * PATH_STEP;
-  if (L < 58 || L > 92) return null;
-  const gap = Math.round(10 / PATH_STEP);
-  for (let i = 0; i < n; i++) {
-    const [x, z] = poly[i], s = i * PATH_STEP;
-    if (x > 15.3 || z > 15.3 || z < -11.6 || x + z > 26) return null;
-    if (s > 7 && x < -12.2) return null;
-    if (s < L - 5.5 && Math.abs(x - kx) < 5.6 && z < -8.6) return null;
-    if (s > 7 && s < L - 6 && (z < -9.2)) return null;
-    for (let j = i + gap; j < n; j += 2) if (Math.hypot(poly[j][0] - x, poly[j][1] - z) < 6.0) return null;
-    if (i >= 4 && i < n - 4) {
-      const a = Math.atan2(poly[i][1] - poly[i - 4][1], poly[i][0] - poly[i - 4][0]), b = Math.atan2(poly[i + 4][1] - poly[i][1], poly[i + 4][0] - poly[i][0]);
-      if (Math.abs(angDiff(a, b)) > 0.62) return null;
-    }
-  }
-  return { poly, L, zc, kx, way };
-}
+function genLayout(seed, index = 0) {
+  const rng = makeRng((seed * 7919 + 13) >>> 0);
+  const flipX = (index & 1) === 1;
 
-function tryStream(rng, road) {
-  const { poly, L, kx } = road;
-  for (let t = 0; t < 60; t++) {
-    const sx = rng.range(-10, 12), sz = rng.range(-12.5, 2);
-    if (Math.abs(sx - kx) < 7 && sz < -7) continue;
-    if (polyMinDist(poly, sx, sz)[0] < 3.6) continue;
-    const front = rng.chance(0.6);
-    const ex = front ? rng.range(-13, 13) : BH + 0.6, ez = front ? BH + 0.6 : rng.range(-7, 13);
-    const mx = (sx + ex) / 2 + rng.range(-5, 5), mz = (sz + ez) / 2 + rng.range(-5, 5);
-    const raw = [];
-    for (let k = 0; k <= 40; k++) { const u = k / 40, a = (1 - u) * (1 - u), b = 2 * u * (1 - u), c = u * u; raw.push([a * sx + b * mx + c * ex, a * sz + b * mz + c * ez]); }
-    const sp = resample(raw, 0.5);
-    if (sp.length < 20) continue;
-    let cross = null, count = 0, bad = false;
-    for (let i = 0; i < sp.length - 1 && !bad; i++) {
-      for (let j = 0; j < poly.length - 1; j++) {
-        const tt = segInter(sp[i], sp[i + 1], poly[j], poly[j + 1]);
-        if (tt >= 0) {
-          count++; if (count > 1) { bad = true; break; }
-          const sa = Math.atan2(sp[i + 1][1] - sp[i][1], sp[i + 1][0] - sp[i][0]), ra = Math.atan2(poly[j + 1][1] - poly[j][1], poly[j + 1][0] - poly[j][0]);
-          let rel = Math.abs(angDiff(sa, ra)); if (rel > HPI) rel = PI - rel;
-          cross = { i, j, s: j * PATH_STEP, x: sp[i][0] + (sp[i + 1][0] - sp[i][0]) * tt, z: sp[i][1] + (sp[i + 1][1] - sp[i][1]) * tt, rel, ra };
+  // 1. Place 9 POIs on a 3x3 macro sector grid within [-76, 76]
+  const arenaSx = [-1, 0, 1][rng.int(0, 2)];
+  const otherKinds = ['cathedral', 'courtyard', 'graveyard', 'sanctum', 'cave', 'crossroads', 'ruinTower'];
+  for (let i = otherKinds.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const t = otherKinds[i]; otherKinds[i] = otherKinds[j]; otherKinds[j] = t;
+  }
+
+  const pois = [];
+  let otherIdx = 0;
+  for (let sz = -1; sz <= 1; sz++) {
+    for (let sx = -1; sx <= 1; sx++) {
+      let type;
+      let px, pz;
+      if (sx === 0 && sz === -1) {
+        type = 'keep';
+        px = rng.range(-14, 14);
+        pz = rng.range(-77, -72);
+      } else if (sz === 1 && sx === arenaSx) {
+        type = 'arena';
+        px = clamp(sx * 54 + rng.range(-12, 12), -74, 74);
+        pz = rng.range(54, 70);
+      } else {
+        type = otherKinds[otherIdx++];
+        const baseX = sx * 54, baseZ = sz * 54;
+        px = clamp(baseX + rng.range(-13, 13), -74, 74);
+        pz = clamp(baseZ + rng.range(-12, 12), -74, 74);
+      }
+      if (flipX) px = -px;
+      const meta = POI_META[type];
+      pois.push({
+        id: pois.length,
+        type,
+        name: meta.name,
+        x: px,
+        z: pz,
+        y: 0,
+        r: meta.r,
+        flatR: meta.flatR,
+        clearR: meta.clearR,
+        ang: 0,
+        discovered: type === 'keep',
+      });
+    }
+  }
+
+  // Ensure minimum 32m separation between any two POIs
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 0; i < pois.length; i++) {
+      if (pois[i].type === 'keep') continue;
+      for (let j = 0; j < pois.length; j++) {
+        if (i === j) continue;
+        const dx = pois[i].x - pois[j].x, dz = pois[i].z - pois[j].z;
+        const d = Math.hypot(dx, dz) || 1;
+        if (d < 34) {
+          const push = (34 - d) * 0.5;
+          pois[i].x = clamp(pois[i].x + (dx / d) * push, -74, 74);
+          pois[i].z = clamp(pois[i].z + (dz / d) * push, -66, 74);
         }
       }
     }
-    if (bad || count !== 1) continue;
-    if (cross.rel < 1.0 || cross.s < 9 || cross.s > L - 9) continue;
-    for (let i = 0; i < sp.length && !bad; i++) {
-      const [x, z] = sp[i];
-      if (Math.hypot(x - cross.x, z - cross.z) > 3.4 && polyMinDist(poly, x, z)[0] < 3.3) bad = true;
-      if (Math.abs(x - kx) < 6.2 && z < -9) bad = true;
-      if (x < -12.8) bad = true;
-    }
-    if (bad) continue;
-    return { pts: sp, cross, src: [sx, sz], front };
   }
-  return null;
-}
 
-function choosePads(rng, road, stream) {
-  const { poly, L, kx } = road, cand = [];
-  const off = ROAD_HALF + 2.0;
-  for (let s = 7.5; s < L - 3.5; s += 0.9) {
-    const i = Math.round(s / PATH_STEP), a = poly[Math.max(0, i - 2)], b = poly[Math.min(poly.length - 1, i + 2)];
-    const tx = b[0] - a[0], tz = b[1] - a[1], tl = Math.hypot(tx, tz) || 1, nx = -tz / tl, nz = tx / tl;
-    for (const side of [-1, 1]) {
-      const x = poly[i][0] + nx * off * side, z = poly[i][1] + nz * off * side;
-      if (Math.abs(x) > BH - 2.4 || Math.abs(z) > BH - 2.4 || x < -11.2) continue;
-      if (Math.abs(x - kx) < 6.4 && z < -9.6) continue;
-      if (z < -12.6 || x + z < -21) continue;
-      if (polyMinDist(poly, x, z)[0] < off - 0.25) continue;
-      if (stream && polyMinDist(stream.pts, x, z)[0] < 2.9) continue;
-      let cov = 0; for (let j = 0; j < poly.length; j++) if (dist2(x, z, poly[j][0], poly[j][1]) < 36) cov += PATH_STEP;
-      cand.push({ x, z, s, side, cov });
+  const keep = pois.find(p => p.type === 'keep');
+  const arena = pois.find(p => p.type === 'arena');
+  const cave = pois.find(p => p.type === 'cave') || pois[3];
+  const gate = { x: keep.x, z: keep.z + 6.2, y: 0 };
+
+  const anchorOf = p => (p.type === 'keep' ? [gate.x, gate.z] : [p.x, p.z]);
+
+  // 2. Build Multi-Branch Road Graph: Prim MST + 2~3 Loop Edges
+  const N = pois.length;
+  const inTree = new Uint8Array(N);
+  const edges = [];
+  const edgeSet = new Set();
+  const deg = new Uint8Array(N);
+  inTree[keep.id] = 1;
+  for (let step = 1; step < N; step++) {
+    let bestU = -1, bestV = -1, bestD = 1e9;
+    for (let u = 0; u < N; u++) {
+      if (!inTree[u]) continue;
+      for (let v = 0; v < N; v++) {
+        if (inTree[v]) continue;
+        const d = Math.hypot(pois[u].x - pois[v].x, pois[u].z - pois[v].z);
+        if (d < bestD) { bestD = d; bestU = u; bestV = v; }
+      }
+    }
+    if (bestU >= 0 && bestV >= 0) {
+      inTree[bestV] = 1;
+      const a = Math.min(bestU, bestV), b = Math.max(bestU, bestV);
+      edgeSet.add(a + ':' + b);
+      edges.push([bestU, bestV]);
+      deg[bestU]++; deg[bestV]++;
     }
   }
-  if (cand.length < 8) return null;
-  cand.sort((p, q) => q.cov - p.cov);
-  const pads = [], thirds = [0, 0, 0];
-  const far = (c, dmin) => pads.every(p => dist2(p.x, p.z, c.x, c.z) > dmin * dmin);
-  for (let pass = 0; pass < 2; pass++) for (let third = 0; third < 3; third++) {
-    const c = cand.find(c => Math.min(2, Math.floor(c.s / L * 3)) === third && far(c, 4.6));
-    if (c) { pads.push(c); thirds[third]++; }
-  }
-  for (const c of cand) { if (pads.length >= 11) break; if (far(c, 4.6)) pads.push(c); }
-  if (pads.length < 8) return null;
-  pads.sort((p, q) => p.s - q.s);
-  return pads;
-}
 
-function genLayout(seed) {
-  const rng = makeRng(seed * 7919 + 13);
-  let best = null;
-  for (let attempt = 0; attempt < 2500; attempt++) {
-    const road = tryRoad(rng); if (!road) continue;
-    const stream = tryStream(rng, road); if (!stream) continue;
-    const pads = choosePads(rng, road, stream); if (!pads) continue;
-    let minx = 99, maxx = -99, minz = 99, maxz = -99;
-    for (const p of road.poly) { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); minz = Math.min(minz, p[1]); maxz = Math.max(maxz, p[1]); }
-    let turn = 0; const pp = road.poly;
-    for (let i = 6; i < pp.length - 6; i += 3) turn += Math.abs(angDiff(Math.atan2(pp[i][1] - pp[i - 3][1], pp[i][0] - pp[i - 3][0]), Math.atan2(pp[i + 3][1] - pp[i][1], pp[i + 3][0] - pp[i][0])));
-    const score = Math.min(road.L, 84) * 0.55 + turn * 3.2 + pads.length * 2 + (maxx - Math.max(minx, -12)) * 0.3 + (maxz - minz) * 0.3 + rng() * 5;
-    if (!best || score > best.score) best = { road, stream, pads, score, turn };
-    if (attempt > 700 && best) break;
+  // Candidate loop edges
+  const candPairs = [];
+  for (let u = 0; u < N; u++) {
+    for (let v = u + 1; v < N; v++) {
+      if (edgeSet.has(u + ':' + v)) continue;
+      const d = Math.hypot(pois[u].x - pois[v].x, pois[u].z - pois[v].z);
+      if (d > 95) continue;
+      let blocked = false;
+      for (let k = 0; k < N; k++) {
+        if (k === u || k === v) continue;
+        if (segDist(pois[k].x, pois[k].z, pois[u].x, pois[u].z, pois[v].x, pois[v].z) < 15) { blocked = true; break; }
+      }
+      if (!blocked) candPairs.push({ u, v, d });
+    }
   }
-  if (!best) return null;
-  const { road, stream, pads } = best;
+  candPairs.sort((a, b) => a.d - b.d);
+  let loopsAdded = 0;
+  for (const c of candPairs) {
+    if (loopsAdded >= 3) break;
+    if (deg[c.u] >= 4 || deg[c.v] >= 4) continue;
+    edges.push([c.u, c.v]);
+    deg[c.u]++; deg[c.v]++;
+    loopsAdded++;
+  }
+
+  const roads = [];
+  const adj = Array.from({ length: N }, () => []);
+  for (let ei = 0; ei < edges.length; ei++) {
+    const u = edges[ei][0], v = edges[ei][1];
+    const pu = pois[u], pv = pois[v];
+    let A = anchorOf(pu), B = anchorOf(pv);
+    const dx = B[0] - A[0], dz = B[1] - A[1], len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len, nz = dx / len;
+    const ctrl = [A];
+    if (pu.type === 'keep') ctrl.push([A[0] + nx * rng.range(-4, 4), A[1] + 5.5]);
+    const bend1 = rng.range(-10, 10) * Math.min(1.2, len / 55);
+    const bend2 = rng.range(-10, 10) * Math.min(1.2, len / 55);
+    if (len > 48) {
+      ctrl.push([
+        clamp(lerp(A[0], B[0], 0.34) + nx * bend1, -BH + 10, BH - 10),
+        clamp(lerp(A[1], B[1], 0.34) + nz * bend1, -BH + 10, BH - 10),
+      ]);
+      ctrl.push([
+        clamp(lerp(A[0], B[0], 0.68) + nx * bend2, -BH + 10, BH - 10),
+        clamp(lerp(A[1], B[1], 0.68) + nz * bend2, -BH + 10, BH - 10),
+      ]);
+    } else {
+      ctrl.push([
+        clamp(lerp(A[0], B[0], 0.5) + nx * bend1, -BH + 10, BH - 10),
+        clamp(lerp(A[1], B[1], 0.5) + nz * bend1, -BH + 10, BH - 10),
+      ]);
+    }
+    if (pv.type === 'keep') ctrl.push([B[0] + nx * rng.range(-4, 4), B[1] + 5.5]);
+    ctrl.push(B);
+
+    let poly = relax(catmull(ctrl, PATH_STEP), 3);
+    poly = resample(poly, PATH_STEP);
+    const road = { id: ei, a: u, b: v, pts: poly, L: (poly.length - 1) * PATH_STEP };
+    roads.push(road);
+    adj[u].push({ to: v, road, rev: false });
+    adj[v].push({ to: u, road, rev: true });
+  }
+
+  // Aim cave entrance along its primary connected road
+  if (adj[cave.id] && adj[cave.id].length > 0) {
+    const er = adj[cave.id][0];
+    const rpts = er.road.pts;
+    const pA = er.rev ? rpts[rpts.length - 1] : rpts[0];
+    const pB = er.rev ? rpts[Math.max(0, rpts.length - 5)] : rpts[Math.min(rpts.length - 1, 4)];
+    cave.ang = Math.atan2(pB[1] - pA[1], pB[0] - pA[0]);
+  }
+
+  // 3. Meandering River & Stone Bridges
+  let bestStream = null;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const z0 = rng.range(-36, 26);
+    const exitFront = rng.chance(0.45);
+    const p0 = [-BH - 2, z0];
+    const p4 = exitFront ? [rng.range(-48, 56), BH + 2] : [BH + 2, rng.range(-26, 46)];
+    const mid1 = [lerp(p0[0], p4[0], 0.30) + rng.range(-12, 12), lerp(p0[1], p4[1], 0.30) + rng.range(-22, 22)];
+    const mid2 = [lerp(p0[0], p4[0], 0.66) + rng.range(-12, 12), lerp(p0[1], p4[1], 0.66) + rng.range(-22, 22)];
+    const sp = catmull([p0, mid1, mid2, p4], 1.2);
+    if (sp.length < 30) continue;
+
+    // Reject if river cuts right through any POI plaza core
+    let hitsPoi = false;
+    for (const poi of pois) {
+      if (polyMinDist(sp, poi.x, poi.z)[0] < poi.flatR + 2.4) { hitsPoi = true; break; }
+    }
+    if (hitsPoi) continue;
+
+    const bridges = [];
+    for (const road of roads) {
+      const rp = road.pts;
+      for (let i = 0; i < sp.length - 1; i += 2) {
+        const si1 = Math.min(sp.length - 1, i + 2);
+        for (let j = 0; j < rp.length - 1; j += 2) {
+          const rj1 = Math.min(rp.length - 1, j + 2);
+          const tt = segInter(sp[i], sp[si1], rp[j], rp[rj1]);
+          if (tt < 0) continue;
+          const bx = sp[i][0] + (sp[si1][0] - sp[i][0]) * tt;
+          const bz = sp[i][1] + (sp[si1][1] - sp[i][1]) * tt;
+          const sa = Math.atan2(sp[si1][1] - sp[i][1], sp[si1][0] - sp[i][0]);
+          const ra = Math.atan2(rp[rj1][1] - rp[j][1], rp[rj1][0] - rp[j][0]);
+          let rel = Math.abs(angDiff(sa, ra));
+          if (rel > HPI) rel = PI - rel;
+          if (rel < 0.62) continue;
+          if (Math.abs(bx) > BH - 9 || Math.abs(bz) > BH - 9) continue;
+          if (pois.some(p => Math.hypot(bx - p.x, bz - p.z) < p.clearR + 3.2)) continue;
+          if (bridges.some(b => Math.hypot(bx - b.x, bz - b.z) < 16)) continue;
+          bridges.push({ x: bx, z: bz, y: 0, ang: ra, roadId: road.id, roadIdx: j, streamIdx: i });
+        }
+      }
+    }
+    if (bridges.length >= 1) {
+      bestStream = { pts: sp, bridges: bridges.slice(0, 4) };
+      break;
+    }
+    if (!bestStream) bestStream = { pts: sp, bridges };
+  }
+  if (!bestStream) {
+    bestStream = { pts: catmull([[-BH - 2, 10], [-20, 14], [30, 8], [BH + 2, 20]], 1.2), bridges: [] };
+  }
+
+  // 4. Ponds in wilderness pockets
+  const nearRoadAny = (x, z, rMin) => {
+    for (const r of roads) {
+      for (let i = 0; i < r.pts.length - 1; i += 2) {
+        if (segDist(x, z, r.pts[i][0], r.pts[i][1], r.pts[i + 1][0], r.pts[i + 1][1]) < rMin) return true;
+      }
+    }
+    return false;
+  };
+  const ponds = [];
+  for (let t = 0; t < 420 && ponds.length < 12; t++) {
+    const r = rng.range(1.9, 3.3);
+    const x = rng.range(-BH + 10 + r, BH - 10 - r);
+    const z = rng.range(-BH + 10 + r, BH - 10 - r);
+    if (pois.some(p => Math.hypot(x - p.x, z - p.z) < p.clearR + r + 2.5)) continue;
+    if (nearRoadAny(x, z, ROAD_HALF + r + 3.2)) continue;
+    if (polyMinDist(bestStream.pts, x, z)[0] < 5.5 + r) continue;
+    if (ponds.some(q => Math.hypot(x - q.x, z - q.z) < q.r + r + 8.5)) continue;
+    ponds.push({ x, z, r, y: 0 });
+  }
+
   return {
-    seed, pts: road.poly, L: road.L, cave: { x: -14.6, z: road.zc }, gate: { x: road.kx, z: -11.4 }, kx: road.kx,
-    stream: stream.pts, cross: stream.cross, streamFront: stream.front, pads, mirrored: false,
+    seed, index, pois, keep, arena, cave, gate, kx: keep.x,
+    roads, stream: bestStream.pts, bridges: bestStream.bridges,
+    ponds, mirrored: false,
   };
 }
