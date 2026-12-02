@@ -1,0 +1,309 @@
+import { PI, TAU, clamp } from '../core/util.js';
+import { calcSkillCooldown } from '../core/formulas.js';
+import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
+import { SKILLS } from '../data/skills.js';
+import { G } from '../gameplay/state.js';
+import { addFloater } from '../gameplay/combat-text.js';
+import { triggerHeroAttack, triggerHeroDodge, useHealthPotion } from '../gameplay/skills.js';
+import {
+  U, ROMAN, safeInsets, isCompact, joyMaxR, isTouchHud,
+  triggerBtnFlash, banner, getMoveInput, getJoyWorldDir, getCombatAim, castSlotWithFeedback,
+} from './context.js';
+import { addHit, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame, drawRoundSocket } from './primitives.js';
+import { drawPixelOrb } from './orbs.js';
+import { hasActiveBuffs, drawBuffRow, drawInteractPrompt } from './hud-desktop.js';
+
+export function drawVirtualJoystick(ctx) {
+  const sf = safeInsets(), padL = sf[0], padB = sf[3];
+  const compact = isCompact();
+  const j = U._joy;
+  const canShow = G.phase === 'play' && !G.paused && !U.invOpen && !U.forgeOpen && !(G.hero && G.hero.skillChoice);
+
+  if (canShow && isTouchHud() && !j.usedOnce && j.hintT > 0 && j.alpha < 0.05) {
+    const hx = padL + (compact ? 82 : 104);
+    const hy = U.H - padB - (compact ? 88 : 110);
+    const hr = compact ? 38 : 44;
+    const pulse = 0.55 + 0.45 * Math.sin(G.t * 4);
+    const fade = clamp(j.hintT / 0.8, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = 0.42 * fade * (0.7 + 0.3 * pulse);
+    ctx.fillStyle = 'rgba(14, 11, 18, 0.55)';
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = '#c99944';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(hx, hy, 12, 0, TAU);
+    ctx.stroke();
+    textC(ctx, '拖动任意区域移动', hx, hy + hr + 14, 10.5, '#e8d09a', 'center', '600');
+    ctx.restore();
+  }
+
+  if (j.alpha <= 0.01) return;
+  const maxR = joyMaxR();
+  const knobR = compact ? 18 : 21;
+  ctx.save();
+  ctx.globalAlpha = clamp(j.alpha, 0, 1);
+
+  const bg = ctx.createRadialGradient(j.ox, j.oy, 4, j.ox, j.oy, maxR);
+  bg.addColorStop(0, 'rgba(26, 20, 31, 0.44)');
+  bg.addColorStop(1, 'rgba(9, 8, 13, 0.62)');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(j.ox, j.oy, maxR, 0, TAU);
+  ctx.fill();
+
+  ctx.strokeStyle = '#050406';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(j.ox, j.oy, maxR, 0, TAU);
+  ctx.stroke();
+
+  ctx.strokeStyle = j.mag > 0.85 ? '#e6b85c' : '#8a6832';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(j.ox, j.oy, maxR - 1.5, 0, TAU);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(214, 171, 86, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(j.ox, j.oy, 12, 0, TAU);
+  ctx.stroke();
+
+  ctx.fillStyle = '#c49644';
+  ctx.fillRect(Math.round(j.ox - 1), Math.round(j.oy - maxR + 2), 2, 5);
+  ctx.fillRect(Math.round(j.ox - 1), Math.round(j.oy + maxR - 7), 2, 5);
+  ctx.fillRect(Math.round(j.ox - maxR + 2), Math.round(j.oy - 1), 5, 2);
+  ctx.fillRect(Math.round(j.ox + maxR - 7), Math.round(j.oy - 1), 5, 2);
+
+  if (j.mag > 0.05) {
+    const ang = Math.atan2(j.ny, j.nx);
+    ctx.strokeStyle = 'rgba(255, 212, 112, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(j.ox, j.oy, maxR - 3, ang - 0.52, ang + 0.52);
+    ctx.stroke();
+  }
+
+  drawRoundSocket(ctx, j.kx, j.ky, knobR, {
+    active: j.mag > 0.05,
+    fillTop: j.mag > 0.85 ? '#4a3519' : '#2d232f',
+    fillBot: '#120e16',
+    border: j.mag > 0.85 ? '#ffe082' : '#c29240',
+  });
+  ctx.restore();
+}
+
+export function drawMobileConsole(ctx) {
+  const h = G.hero;
+  if (!h) return;
+
+  const sf = safeInsets(), padL = sf[0], padR = sf[2], padB = sf[3];
+  const compact = isCompact();
+  const atkCX = U.W - padR - (compact ? 64 : 76);
+  const atkCY = U.H - padB - (compact ? 74 : 88);
+  const atkR = compact ? 34 : 38;
+  const arcR = compact ? 88 : 100;
+  const btnR = compact ? 25 : 28;
+
+  const orbDia = compact ? 56 : 68;
+  const uSock = compact ? 30 : 34;
+  const uGap = 5;
+  const barW = 3 * uSock + 2 * uGap + 20;
+  const barH = compact ? 52 : 60;
+  const botY = U.H - (compact ? 6 : 10) - padB;
+  const barY = botY - barH;
+  const orbCY = botY - orbDia * 0.5 - 2;
+  const wheelLeft = atkCX - arcR - btnR;
+  const orbOuterHalf = barW * 0.5 + orbDia * 0.36 + orbDia * 0.5;
+  const minCX = padL + orbOuterHalf + 8;
+  const maxCX = wheelLeft - orbOuterHalf - 10;
+  const cx = clamp(U.W * 0.5 - (compact ? 26 : 30), minCX, Math.max(minCX, maxCX));
+  const barX = cx - barW * 0.5;
+  const leftOrbCX = barX - orbDia * 0.36;
+  const rightOrbCX = barX + barW + orbDia * 0.36;
+
+  drawBuffRow(ctx, cx, barY - 22, h);
+  drawInteractPrompt(ctx, cx, barY - (hasActiveBuffs(h) ? 54 : 34), true);
+
+  drawGothicPanel(ctx, barX - 8, barY, barW + 16, barH, { cornerSize: 7 });
+  addHit(barX - 8, barY, barW + 16, barH, () => {});
+  addHit(leftOrbCX - orbDia * 0.5, orbCY - orbDia * 0.5, orbDia, orbDia, () => {}, null, {
+    shape: 'circle', cx: leftOrbCX, cy: orbCY, r: orbDia * 0.5,
+  });
+  addHit(rightOrbCX - orbDia * 0.5, orbCY - orbDia * 0.5, orbDia, orbDia, () => {}, null, {
+    shape: 'circle', cx: rightOrbCX, cy: orbCY, r: orbDia * 0.5,
+  });
+
+  const xpX = barX + 8, xpY = barY + 5, xpW = barW - 16, xpH = 6;
+  drawSocketFrame(ctx, xpX, xpY - 2, 15, { active: false, bg: '#18121b' });
+  pxText(ctx, '' + h.lvl, xpX + 7.5, xpY + 1, 0.95, '#f4d17a', 'center');
+
+  const segAreaX = xpX + 20;
+  const segAreaW = xpW - 20;
+  const segGap = 2;
+  const segW = (segAreaW - segGap * 9) / 10;
+  ctx.fillStyle = '#070509';
+  ctx.fillRect(segAreaX - 1, xpY - 1, segAreaW + 2, xpH + 2);
+  for (let s = 0; s < 10; s++) {
+    const sx = segAreaX + s * (segW + segGap);
+    const segMin = s * 0.1;
+    const segFill = clamp((U._visXp - segMin) / 0.1, 0, 1);
+    ctx.fillStyle = '#1b1620';
+    ctx.fillRect(sx, xpY, segW, xpH);
+    if (segFill > 0) {
+      const g = ctx.createLinearGradient(sx, xpY, sx, xpY + xpH);
+      g.addColorStop(0, '#f0c456');
+      g.addColorStop(1, '#8c5f1a');
+      ctx.fillStyle = g;
+      ctx.fillRect(sx, xpY, segW * segFill, xpH);
+    }
+    ctx.strokeStyle = '#3c2d17';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(sx, xpY, segW, xpH);
+  }
+
+  const sockY = barY + (compact ? 16 : 19);
+  const startX = barX + 10;
+  const pots = h.potions || 0;
+  const sx0 = startX;
+  drawSocketFrame(ctx, sx0, sockY, uSock, { active: (U._btnFlash.pot || 0) > 0, border: pots > 0 ? '#a14343' : '#3a2d20' });
+  drawPxIcon(ctx, 'skPotion', sx0 + uSock * 0.5, sockY + uSock * 0.48, 1.65, pots > 0 ? 1 : 0.35);
+  pxText(ctx, 'x' + pots, sx0 + uSock - 3, sockY + 2, 0.85, pots > 0 ? '#ff8b8b' : '#6c5a5a', 'right');
+  addHit(sx0, sockY, uSock, uSock, () => { triggerBtnFlash('pot'); useHealthPotion(); }, null, { flashId: 'pot', pad: 4 });
+
+  const sx1 = startX + (uSock + uGap);
+  const bagNew = h.bag && h.bag.length > 0;
+  drawSocketFrame(ctx, sx1, sockY, uSock, { active: U.invOpen || (U._btnFlash.bag || 0) > 0 });
+  drawPxIcon(ctx, 'bag', sx1 + uSock * 0.5, sockY + uSock * 0.5, 1.85);
+  if (bagNew) pxText(ctx, String(h.bag.length), sx1 + uSock - 3, sockY + 2, 0.85, '#f2cf78', 'right');
+  addHit(sx1, sockY, uSock, uSock, () => {
+    triggerBtnFlash('bag');
+    U.invOpen = !U.invOpen;
+    if (U.invOpen) U.forgeOpen = false;
+  }, null, { flashId: 'bag', pad: 4 });
+
+  const sx2 = startX + 2 * (uSock + uGap);
+  const nearForge = !!(G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
+  drawSocketFrame(ctx, sx2, sockY, uSock, {
+    active: U.forgeOpen || (U._btnFlash.forge || 0) > 0,
+    border: nearForge ? '#c27e35' : '#3a2d20',
+  });
+  drawPxIcon(ctx, 'forge', sx2 + uSock * 0.5, sockY + uSock * 0.5, 1.85, nearForge ? 1 : 0.4);
+  addHit(sx2, sockY, uSock, uSock, () => {
+    triggerBtnFlash('forge');
+    if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) U.invOpen = false; }
+    else addFloater(h.x, h.y + 1.5, h.z, '需靠近灰烬铁砧开启', '#d9984e', 1.0);
+  }, null, { flashId: 'forge', pad: 4 });
+
+  drawPixelOrb(ctx, 'hp', leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
+  drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.mana, h.maxMana, U._visMana, U.manaDeny > 0);
+
+  drawRoundSocket(ctx, atkCX, atkCY, atkR, {
+    active: U._touchAtkDown,
+    fillTop: '#33161a',
+    fillBot: '#16090c',
+    border: U._touchAtkDown ? '#ffe894' : (U.autoAtk ? '#d99e48' : '#a86d34'),
+    flash: U._btnFlash.atk || 0,
+  });
+  drawPxIcon(ctx, 'skSword', atkCX, atkCY - 5, compact ? 2.5 : 2.8);
+  textC(ctx, '普攻', atkCX, atkCY + (compact ? 17 : 19), compact ? 10.5 : 11.5, '#f2d89f', 'center', '700');
+  addHit(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2, () => {
+    const aimNow = getCombatAim('attack');
+    triggerHeroAttack(aimNow.x, aimNow.z);
+  }, null, { shape: 'circle', cx: atkCX, cy: atkCY, r: atkR, holdAtk: true, combatCircle: true, pad: 8, flashId: 'atk' });
+
+  const degs = [180, 143, 106, 69];
+  for (let k = 0; k < degs.length; k++) {
+    const rad = (degs[k] * PI) / 180;
+    const bx = atkCX + Math.cos(rad) * arcR;
+    const by = atkCY - Math.sin(rad) * arcR;
+
+    if (k === 0) {
+      const dcd = h.dodgeCd || 0;
+      const maxDcd = Math.max(0.2, 1.15 * ((h.stats && h.stats.cdr) || 1));
+      const cdFrac = dcd > 0 ? clamp(dcd / maxDcd, 0, 1) : 0;
+      drawRoundSocket(ctx, bx, by, btnR, {
+        active: dcd <= 0 && (U._btnFlash.dash || 0) > 0,
+        border: dcd > 0 ? '#4d3c28' : '#967139',
+        cdFrac,
+        flash: U._btnFlash.dash || 0,
+      });
+      drawPxIcon(ctx, 'skDash', bx, by - 2, compact ? 2.0 : 2.2, dcd > 0 ? 0.45 : 1);
+      if (dcd > 0) pxText(ctx, dcd.toFixed(1), bx, by - 2, 1.05, '#f4d082', 'center');
+      else textC(ctx, '闪', bx, by + btnR - 9, 9.5, '#cbb68d', 'center', '700');
+      addHit(bx - btnR, by - btnR, btnR * 2, btnR * 2, () => {
+        triggerBtnFlash('dash');
+        const mv = getMoveInput();
+        const jDir = getJoyWorldDir();
+        const dx = mv[0] || (jDir ? jDir[0] : Math.sin(h.yaw));
+        const dz = mv[1] || (jDir ? jDir[1] : Math.cos(h.yaw));
+        triggerHeroDodge(dx, dz);
+      }, null, { shape: 'circle', cx: bx, cy: by, r: btnR, combatCircle: true, pad: 8, flashId: 'dash' });
+    } else {
+      const slotIdx = k - 1;
+      const sl = h.skillSlots ? h.skillSlots[slotIdx] : null;
+      const sk = sl ? SKILLS[sl.id] : null;
+      const cd = (h.skillCds && h.skillCds[slotIdx]) || 0;
+      const noMana = !!(sk && h.mana < sk.mana);
+      const maxCd = sk ? calcSkillCooldown(sk, sl.rank || 1, (h.stats && h.stats.cdr) || 1) : 1;
+      const cdFrac = (sk && cd > 0) ? clamp(cd / maxCd, 0, 1) : 0;
+      const flashId = 'sk' + slotIdx;
+
+      drawRoundSocket(ctx, bx, by, btnR, {
+        active: !!sk && (U._btnFlash[flashId] || 0) > 0,
+        border: noMana ? '#38629e' : (sk ? '#9c773a' : '#3a2d20'),
+        cdFrac,
+        flash: U._btnFlash[flashId] || 0,
+      });
+
+      if (sk) {
+        drawPxIcon(ctx, sk.icon, bx, by - 2, compact ? 2.0 : 2.2, (cd > 0 || noMana) ? 0.45 : 1);
+        if (noMana && cd <= 0) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(26, 72, 165, 0.35)';
+          ctx.beginPath();
+          ctx.arc(bx, by, btnR - 2, 0, TAU);
+          ctx.fill();
+          ctx.restore();
+        }
+        if (cd > 0) {
+          pxText(ctx, cd >= 10 ? Math.ceil(cd) + '' : cd.toFixed(1), bx, by - 2, 1.1, '#f6d68c', 'center');
+        }
+        pxText(ctx, ROMAN[sl.rank || 1] || String(sl.rank || 1), bx - btnR + 7, by - btnR + 6, 0.85, '#ffd76d', 'left');
+        pxText(ctx, '' + sk.mana, bx, by + btnR - 9, 0.85, noMana ? '#ff6969' : '#7ac2ff', 'center');
+      } else {
+        textC(ctx, '技' + (slotIdx + 1), bx, by, 10.5, '#5a4e42', 'center', '600');
+      }
+
+      addHit(bx - btnR, by - btnR, btnR * 2, btnR * 2, () => {
+        triggerBtnFlash(flashId);
+        castSlotWithFeedback(slotIdx);
+      }, null, { shape: 'circle', cx: bx, cy: by, r: btnR, combatCircle: true, pad: 8, flashId });
+    }
+  }
+
+  const autoW = compact ? 62 : 70;
+  const autoH = compact ? 21 : 23;
+  const autoX = atkCX - autoW * 0.5;
+  const autoY = atkCY + atkR + (compact ? 7 : 8);
+  drawGothicPanel(ctx, autoX, autoY, autoW, autoH, {
+    border: U.autoAtk ? '#e0b052' : '#4a3a26',
+    glow: U.autoAtk,
+    noRivets: true,
+  });
+  textC(ctx, U.autoAtk ? '自动: 开' : '自动: 关', atkCX, autoY + autoH * 0.5, compact ? 10 : 11, U.autoAtk ? '#ffe08a' : '#8f826c', 'center', '700');
+  addHit(autoX, autoY, autoW, autoH, () => {
+    triggerBtnFlash('auto');
+    U.autoAtk = !U.autoAtk;
+    STORAGE.setBool(STORAGE_KEYS.autoAtk, U.autoAtk);
+    banner(U.autoAtk ? '已开启近身自动攻击' : '已关闭自动攻击', 1.3, false);
+  }, null, { flashId: 'auto', pad: 4 });
+}

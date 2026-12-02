@@ -1,0 +1,170 @@
+import { clamp } from '../core/util.js';
+import { RARITY, SLOT_NAME, SHRINE_TYPES } from '../data/items.js';
+import { G } from '../gameplay/state.js';
+import { fogExpAt } from '../gameplay/fog.js';
+import { pickupGroundLoot, itemDisplayName, itemSummary } from '../gameplay/inventory.js';
+import { U, hexCss, proj } from './context.js';
+import {
+  addHit, hitContains, isHover, isAsciiOnly, textC, pxText, drawPxIcon, drawGothicPanel, drawWorldTag,
+} from './primitives.js';
+
+export function drawWorldOverlays(ctx) {
+  if (G.phase === 'crumble' || G.phase === 'rise') {
+    const bio = G.B && G.B.bio ? G.B.bio.name : '灰烬岛';
+    drawGothicPanel(ctx, U.W * 0.5 - 160, U.H * 0.5 - 32, 320, 64, { border: '#a87d36' });
+    textC(ctx, '第 ' + (G.level + 1) + ' 层 · ' + bio, U.W * 0.5, U.H * 0.5 - 6, 17, '#f5d284', 'center', '700');
+    textC(ctx, '重铸地脉与迷雾之中...', U.W * 0.5, U.H * 0.5 + 16, 12, '#aa9b82', 'center');
+    return;
+  }
+  if (G.phase !== 'play') return;
+
+  if (G.forge && fogExpAt(G.forge.x, G.forge.z) > 0.14) {
+    const p = proj(G.forge.x, G.forge.y + 1.45, G.forge.z);
+    if (p && p.on) {
+      drawWorldTag(ctx, p.x, p.y, '灰烬铁砧 [E]', '#ffae47', 'rgba(20,14,10,0.82)');
+    }
+  }
+
+  if (G.shrines) {
+    for (const s of G.shrines) {
+      if (s.used || fogExpAt(s.x, s.z) <= 0.14) continue;
+      const p = proj(s.x, s.y + 1.55, s.z);
+      if (p && p.on) {
+        const st = (SHRINE_TYPES && SHRINE_TYPES[s.kind]) || {};
+        const sc = st.hex !== undefined ? hexCss(st.hex) : '#72dcff';
+        drawWorldTag(ctx, p.x, p.y, st.name || '远古祭坛', sc, 'rgba(10,16,24,0.85)');
+      }
+    }
+  }
+
+  if (G.portal) {
+    const p = proj(G.portal.x, G.portal.y + 1.9, G.portal.z);
+    if (p && p.on) {
+      drawWorldTag(ctx, p.x, p.y, '裂隙传送门 [E]', '#6ee7ff', 'rgba(10,20,28,0.88)');
+    }
+  }
+
+  if (G.loot) {
+    for (let i = 0; i < G.loot.length; i++) {
+      const d = G.loot[i];
+      if (fogExpAt(d.x, d.z) <= 0.14) continue;
+      const distHero = G.hero ? Math.hypot(G.hero.x - d.x, G.hero.z - d.z) : 99;
+      if (!d.item && distHero > 7) continue;
+      const p = proj(d.x, (d.y || 0.3) + 0.62, d.z);
+      if (!p || !p.on) continue;
+
+      const txt = d.item ? itemDisplayName(d.item) : (d.gold + ' 金');
+      const col = d.item && RARITY[d.item.rarity] ? RARITY[d.item.rarity].color : '#f2c95e';
+      const tw = Math.max(54, txt.length * 10 + 18);
+      const rx = p.x - tw * 0.5, ry = p.y - 10;
+      const hov = isHover(rx, ry, tw, 20);
+      drawWorldTag(ctx, p.x, p.y, txt, col, hov ? 'rgba(42,30,18,0.92)' : 'rgba(12,10,15,0.85)', hov);
+      addHit(rx, ry, tw, 20, () => {
+        pickupGroundLoot(i);
+      });
+    }
+  }
+
+  if (G.hbars) {
+    for (const hb of G.hbars) {
+      if (!hb || hb.boss) continue;
+      const p = proj(hb.x, hb.y, hb.z);
+      if (!p || !p.on) continue;
+      const w = hb.elite ? 46 : 32;
+      const r = clamp(hb.f, 0, 1);
+      if (hb.name) {
+        textC(ctx, hb.name, p.x, p.y - 9, 10.5, hb.elite ? '#ffd666' : '#e0cfb0', 'center', '700');
+      }
+      ctx.fillStyle = 'rgba(8,6,10,0.86)';
+      ctx.fillRect(p.x - w * 0.5 - 1, p.y - 1, w + 2, 6);
+      ctx.fillStyle = hb.elite ? '#f5b038' : '#cf2e33';
+      ctx.fillRect(p.x - w * 0.5, p.y, w * r, 4);
+    }
+  }
+
+  if (G.floaters) {
+    for (const f of G.floaters) {
+      const p = proj(f.x, f.y, f.z);
+      if (!p || !p.on) continue;
+      const alpha = clamp(1 - f.t / Math.max(0.2, f.dur || 0.95), 0, 1);
+      const big = (f.scale || 1) >= 1.15;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (isAsciiOnly(f.text || '')) {
+        pxText(ctx, f.text, p.x, p.y - f.t * 8, big ? 1.55 : 1.15, f.color || '#fff', 'center');
+      } else {
+        textC(ctx, f.text, p.x, p.y - f.t * 8, big ? 15 : 12, f.color || '#fff', 'center', big ? '700' : '600');
+      }
+      ctx.restore();
+    }
+  }
+}
+
+export function drawHoverTooltip(ctx) {
+  if (!U.inside || U._isTouch) return;
+  let tip = null;
+  for (let i = U._hits.length - 1; i >= 0; i--) {
+    const h = U._hits[i];
+    if (h.tip && hitContains(h, U.mx, U.my)) {
+      tip = h.tip;
+      break;
+    }
+  }
+  if (!tip) return;
+
+  const tw = 248;
+  let lines = [];
+  let titleCol = '#f4d182';
+  let title = tip.title || '';
+
+  if (tip.item) {
+    const it = tip.item;
+    const rc = RARITY[it.rarity] ? RARITY[it.rarity].color : '#ddd';
+    title = itemDisplayName(it);
+    titleCol = rc;
+    lines.push((SLOT_NAME[it.slot] || it.slot) + ' · ' + (RARITY[it.rarity] ? RARITY[it.rarity].name : '普通'));
+    lines.push(itemSummary(it));
+    if (it.legendaryDesc) lines.push('★ ' + it.legendaryDesc);
+    if (tip.eqSlot && G.hero && G.hero.equip && G.hero.equip[tip.eqSlot]) {
+      const eq = G.hero.equip[tip.eqSlot];
+      lines.push('--- 当前穿戴 ---');
+      lines.push(itemDisplayName(eq) + ': ' + itemSummary(eq));
+    }
+    if (tip.bagIdx !== undefined) lines.push('左键查看详情 · 右键分解确认');
+  } else if (tip.body) {
+    lines = String(tip.body).split('\n');
+  }
+
+  const th = 42 + lines.length * 18;
+  let tx = U.mx + 14;
+  let ty = U.my - th - 10;
+  if (tx + tw > U.W - 10) tx = U.mx - tw - 14;
+  if (ty < 10) ty = U.my + 18;
+  if (ty + th > U.H - 10) ty = U.H - th - 10;
+
+  drawGothicPanel(ctx, tx, ty, tw, th, { border: titleCol, noRivets: true });
+  textC(ctx, title, tx + 12, ty + 16, 13, titleCol, 'left', '700');
+  for (let i = 0; i < lines.length; i++) {
+    textC(ctx, lines[i], tx + 12, ty + 36 + i * 18, 11.5, '#cfc3ab', 'left');
+  }
+}
+
+export function drawBannerAndCoins(ctx) {
+  if (U._coins.length) {
+    for (const c of U._coins) {
+      drawPxIcon(ctx, 'coin', c.x, c.y, 1.4);
+    }
+  }
+  if (U._banner) {
+    const b = U._banner;
+    const a = b.t < 0.25 ? b.t / 0.25 : (b.t > b.dur - 0.5 ? clamp((b.dur - b.t) / 0.5, 0, 1) : 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    const bw = 340, bh = b.sub ? 58 : 42;
+    const bx = U.W * 0.5 - bw * 0.5, by = 78;
+    drawGothicPanel(ctx, bx, by, bw, bh, { border: b.accent || '#d6ab56', glow: true });
+    textC(ctx, b.title, U.W * 0.5, by + (b.sub ? 20 : 21), 16, b.accent || '#f5d284', 'center', '700');
+    if (b.sub) textC(ctx, b.sub, U.W * 0.5, by + 40, 12, '#ded2ba', 'center');
+    ctx.restore();
+  }
+}

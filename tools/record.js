@@ -20,12 +20,18 @@ const PAGE = `(() => {
     },
     note() {
       const L = this.last, f = this.frame, boss = G.mons.find(m => m.def.boss), ev = [];
-      if (G.phase !== L.phase) ev.push('phase ' + G.phase); if (G.k !== L.k) ev.push('wave k' + G.k + ' L' + G.level);
-      if (!!boss !== !!L.boss) ev.push(boss ? 'boss in' : 'boss gone'); if (boss && boss.dying > 0 && !L.dying) ev.push('boss dying');
-      if (G.B.lit && !L.lit) ev.push('beacon lit'); if (G.lives !== L.lives && L.lives !== undefined) ev.push('lives ' + G.lives);
-      L.phase = G.phase; L.k = G.k; L.boss = !!boss; L.dying = boss && boss.dying > 0; L.lit = G.B.lit; L.lives = G.lives;
+      if (G.phase !== L.phase) ev.push('phase ' + G.phase);
+      if (G.level !== L.level) ev.push('floor F' + (G.level + 1));
+      if (!!boss !== !!L.boss) ev.push(boss ? 'boss in' : 'boss gone');
+      if (boss && boss.dying > 0 && !L.dying) ev.push('boss dying');
+      if (!!G.portal !== !!L.portal) ev.push(G.portal ? 'portal open' : 'portal closed');
+      if (G.B.lit && !L.lit) ev.push('beacon lit');
+      L.phase = G.phase; L.level = G.level; L.boss = !!boss; L.dying = boss && boss.dying > 0; L.portal = !!G.portal; L.lit = G.B.lit;
       for (const e of ev) this.log.push('f' + f + ' (' + (f / 60).toFixed(1) + 's) ' + e);
-      if (f % 120 === 0) this.log.push('f' + f + ' t' + G.t.toFixed(0) + ' mons ' + G.mons.filter(m => m.vis || m.fly).length + ' arrows ' + G.arrows.length + ' shells ' + G.shells.length + ' fx ' + c.FX.timed.length + ' bolts ' + c.FX.bolts.length + ' men ' + G.men.length + ' tw[' + G.towers.map(t => t.kind[0] + t.lvl).join('') + '] zoom ' + c.CAM.zoom.toFixed(2) + (boss ? ' boss ' + (boss.hp / boss.maxHp).toFixed(2) + ' s' + boss.s.toFixed(0) + '/' + G.B.L.toFixed(0) : ''));
+      if (f % 120 === 0) {
+        const hp = G.hero ? (G.hero.hp / Math.max(1, G.hero.maxHp)).toFixed(2) : '0';
+        this.log.push('f' + f + ' t' + G.t.toFixed(0) + ' F' + (G.level + 1) + ' hp ' + hp + ' kill ' + G.floorSlain + '/' + G.floorTotal + ' mons ' + G.mons.filter(m => !m.dead).length + ' proj ' + G.proj.length + ' loot ' + G.loot.length + ' fx ' + c.FX.timed.length + ' bolts ' + c.FX.bolts.length + ' zoom ' + c.CAM.zoom.toFixed(2) + (boss ? ' boss ' + (boss.hp / boss.maxHp).toFixed(2) : ''));
+      }
     },
     async advance(n, capture, quiet) {
       for (let i = 0; i < n; i++) {

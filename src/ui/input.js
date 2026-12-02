@@ -1,0 +1,309 @@
+import { clamp } from '../core/util.js';
+import { BUS } from '../core/bus.js';
+import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
+import { CAM } from '../render/camera.js';
+import { AU } from '../audio/synth.js';
+import { G } from '../gameplay/state.js';
+import { pickMonsterAt } from '../gameplay/combat.js';
+import { triggerHeroAttack, triggerHeroDodge, useHealthPotion } from '../gameplay/skills.js';
+import {
+  chooseSkillCard, replaceSkillSlot, cancelReplaceSkill,
+  selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
+} from '../gameplay/skill-tree.js';
+import { restartAfterDefeat } from '../gameplay/floor.js';
+import {
+  U, JOY_DEAD_R, mapClient, safeInsets, joyMaxR, triggerBtnFlash,
+  proj, screenToWorld, getAimWorld, getMoveInput, dropTouches,
+  castSlotWithFeedback, tryInteract,
+} from './context.js';
+import { findHitAt } from './primitives.js';
+
+export function handlePrimaryWorldDown(gx, gy, shiftHeld) {
+  const aim = screenToWorld(gx, gy, G.hero ? G.hero.y : 0.4);
+  const picked = pickMonsterAt(aim.x, aim.z, gx, gy, proj);
+  if (shiftHeld) {
+    if (G.hero) {
+      G.hero.lmbMode = 'attack';
+      G.hero.targetMon = null;
+      G.hero.moveTarget = null;
+    }
+    U.lmbDown = true;
+    triggerHeroAttack(aim.x, aim.z);
+  } else if (picked && G.hero) {
+    G.hero.lmbMode = 'attack';
+    G.hero.targetMon = picked;
+    G.hero.moveTarget = null;
+    U.lmbDown = true;
+  } else if (G.hero) {
+    G.hero.lmbMode = 'move';
+    G.hero.targetMon = null;
+    G.hero.moveTarget = { x: aim.x, z: aim.z };
+    G.hero.stuckT = 0;
+    U.lmbDown = true;
+  }
+}
+
+export function initInput(resizeFn) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.addEventListener('mousemove', (e) => {
+    const p = mapClient(e.clientX, e.clientY);
+    U._isTouch = false;
+    U.mx = p[0];
+    U.my = p[1];
+    U.inside = true;
+  });
+
+  document.addEventListener('mouseleave', () => {
+    U.inside = false;
+    U.lmbDown = false;
+    if (G.hero && G.hero.lmbMode === 'attack') G.hero.lmbMode = null;
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (AU && AU.unlock) AU.unlock();
+    const p = mapClient(e.clientX, e.clientY);
+    U._isTouch = false;
+    U.mx = p[0];
+    U.my = p[1];
+    U.inside = true;
+
+    const hit = findHitAt(U.mx, U.my, false);
+    if (hit) {
+      hit.fn(e.button);
+      return;
+    }
+
+    if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || G.phase !== 'play') {
+      return;
+    }
+
+    if (e.button === 0) {
+      handlePrimaryWorldDown(U.mx, U.my, U.keys.has('ShiftLeft') || U.keys.has('ShiftRight'));
+    } else if (e.button === 2) {
+      U.rmbDown = true;
+      castSlotWithFeedback(0);
+    }
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) {
+      U.lmbDown = false;
+      if (G.hero) G.hero.lmbMode = null;
+    }
+    if (e.button === 2) U.rmbDown = false;
+  });
+
+  window.addEventListener('touchstart', (e) => {
+    if (AU && AU.unlock) AU.unlock();
+    U._isTouch = true;
+    for (let k = 0; k < e.changedTouches.length; k++) {
+      const t = e.changedTouches[k];
+      const p = mapClient(t.clientX, t.clientY);
+      const gx = p[0], gy = p[1];
+      const h = findHitAt(gx, gy, true);
+      if (h) {
+        e.preventDefault();
+        if (h.opts && h.opts.flashId) triggerBtnFlash(h.opts.flashId);
+        if (h.opts && h.opts.holdAtk) {
+          U._atkTouchId = t.identifier;
+          U._touchAtkDown = true;
+          if (G.hero) G.hero.lmbMode = 'attack';
+        }
+        h.fn(0);
+        continue;
+      }
+      if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || G.paused || G.phase !== 'play') {
+        continue;
+      }
+      if (U._joy.id === null) {
+        e.preventDefault();
+        U._joy.id = t.identifier;
+        U._joy.ox = gx;
+        U._joy.oy = gy;
+        U._joy.kx = gx;
+        U._joy.ky = gy;
+        U._joy.nx = 0;
+        U._joy.ny = 0;
+        U._joy.mag = 0;
+        U._joy.moved = false;
+        U._joy.downT = G.t;
+      }
+    }
+  }, { passive: false });
+
+  window.addEventListener('touchmove', (e) => {
+    if (U._joy.id === null && U._atkTouchId === null) return;
+    for (let k = 0; k < e.changedTouches.length; k++) {
+      const t = e.changedTouches[k];
+      if (t.identifier === U._atkTouchId) {
+        e.preventDefault();
+        continue;
+      }
+      if (t.identifier === U._joy.id) {
+        e.preventDefault();
+        const p = mapClient(t.clientX, t.clientY);
+        const gx = p[0], gy = p[1];
+        const j = U._joy;
+        let dx = gx - j.ox, dy = gy - j.oy;
+        let d = Math.hypot(dx, dy);
+        const maxR = joyMaxR();
+        if (d > maxR) {
+          const sf = safeInsets();
+          const minX = sf[0] + 28, maxX = Math.max(minX, U.W - sf[2] - 28);
+          const minY = sf[1] + 28, maxY = Math.max(minY, U.H - sf[3] - 28);
+          j.ox = clamp(gx - (dx / d) * maxR, minX, maxX);
+          j.oy = clamp(gy - (dy / d) * maxR, minY, maxY);
+          dx = gx - j.ox;
+          dy = gy - j.oy;
+          d = Math.hypot(dx, dy);
+        }
+        if (d <= JOY_DEAD_R) {
+          j.nx = 0;
+          j.ny = 0;
+          j.mag = 0;
+          j.kx = gx;
+          j.ky = gy;
+        } else {
+          j.moved = true;
+          j.usedOnce = true;
+          j.hintT = 0;
+          const cDist = Math.min(d, maxR);
+          j.nx = dx / d;
+          j.ny = dy / d;
+          const tNorm = clamp((cDist - JOY_DEAD_R) / Math.max(1, maxR - JOY_DEAD_R), 0, 1);
+          j.mag = 0.32 + 0.68 * tNorm;
+          j.kx = j.ox + j.nx * cDist;
+          j.ky = j.oy + j.ny * cDist;
+        }
+      }
+    }
+  }, { passive: false });
+
+  const endTouch = (e) => {
+    for (let k = 0; k < e.changedTouches.length; k++) {
+      const t = e.changedTouches[k];
+      if (t.identifier === U._atkTouchId) {
+        U._atkTouchId = null;
+        U._touchAtkDown = false;
+        if (!U.lmbDown && G.hero && G.hero.lmbMode === 'attack') G.hero.lmbMode = null;
+      }
+      if (t.identifier === U._joy.id) {
+        const j = U._joy;
+        if (e.type === 'touchend' && !j.moved && (G.t - j.downT) < 0.24 && G.phase === 'play' && G.hero && !G.hero.dead && !G.paused && !U.invOpen && !U.forgeOpen && !G.hero.skillChoice) {
+          const p = mapClient(t.clientX, t.clientY);
+          const aim = screenToWorld(p[0], p[1], G.hero.y);
+          const picked = pickMonsterAt(aim.x, aim.z, p[0], p[1], proj);
+          if (picked) {
+            G.hero.targetMon = picked;
+            G.hero.moveTarget = null;
+          }
+        }
+        j.id = null;
+        j.nx = 0;
+        j.ny = 0;
+        j.mag = 0;
+        j.moved = false;
+      }
+    }
+  };
+  window.addEventListener('touchend', endTouch, { passive: true });
+  window.addEventListener('touchcancel', endTouch, { passive: true });
+
+  window.addEventListener('wheel', (e) => {
+    if (U.invOpen || U.forgeOpen || U.worldMapOpen || (G.hero && G.hero.skillChoice)) return;
+    CAM.targetZoom = clamp((CAM.targetZoom || 1.52) - Math.sign(e.deltaY) * 0.14, 0.95, 2.35);
+  }, { passive: true });
+
+  window.addEventListener('keydown', (e) => {
+    if (AU && AU.unlock) AU.unlock();
+    U.keys.add(e.code);
+
+    if (G.hero && G.hero.skillChoice) {
+      const ch = G.hero.skillChoice;
+      const rc = ch.replaceCard;
+      if (e.code === 'Digit1' || e.code === 'Numpad1') { rc ? selectOrConfirmReplaceSlot(0) : selectOrConfirmSkillCard(0); return; }
+      if (e.code === 'Digit2' || e.code === 'Numpad2') { rc ? selectOrConfirmReplaceSlot(1) : selectOrConfirmSkillCard(1); return; }
+      if (e.code === 'Digit3' || e.code === 'Numpad3') { rc ? selectOrConfirmReplaceSlot(2) : selectOrConfirmSkillCard(2); return; }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        if (rc && ch.replaceIdx >= 0) replaceSkillSlot(ch.replaceIdx);
+        else if (!rc && ch.selectedIdx >= 0) chooseSkillCard(ch.selectedIdx);
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (rc) cancelReplaceSkill();
+        else if (ch.selectedIdx >= 0) {
+          ch.selectedIdx = -1;
+          BUS.emit('sfx', { name: 'uiClick', x: G.hero.x, z: G.hero.z, gain: 0.4 });
+        }
+        return;
+      }
+      return;
+    }
+
+    if (e.code === 'Escape') {
+      if (U.worldMapOpen) { U.worldMapOpen = false; return; }
+      if (U.forgeOpen) { U.forgeOpen = false; return; }
+      if (U.invOpen) {
+        if (U.invConfirm) { U.invConfirm = null; return; }
+        U.invOpen = false;
+        return;
+      }
+    }
+
+    if (e.code === 'KeyI' || e.code === 'KeyB' || e.code === 'Tab') {
+      e.preventDefault();
+      U.invOpen = !U.invOpen;
+      if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
+      else U.invConfirm = null;
+      return;
+    }
+    if (e.code === 'KeyN') {
+      U.worldMapOpen = !U.worldMapOpen;
+      if (U.worldMapOpen) { U.invOpen = false; U.forgeOpen = false; }
+      return;
+    }
+    if (e.code === 'KeyP') { G.paused = !G.paused; return; }
+    if (e.code === 'KeyM') {
+      if (AU && AU.setMuted) {
+        AU.setMuted(!AU.muted);
+        STORAGE.setBool(STORAGE_KEYS.muted, AU.muted);
+      }
+      return;
+    }
+
+    if (G.phase === 'defeat' && (e.code === 'KeyR' || e.code === 'Space' || e.code === 'Enter')) {
+      restartAfterDefeat();
+      return;
+    }
+
+    if (G.phase !== 'play' || !G.hero || G.hero.dead) return;
+
+    if (e.code === 'Digit1') castSlotWithFeedback(0);
+    else if (e.code === 'KeyQ' || e.code === 'Digit2') castSlotWithFeedback(1);
+    else if (e.code === 'KeyF' || e.code === 'Digit3') castSlotWithFeedback(2);
+    else if (e.code === 'Space') {
+      e.preventDefault();
+      const mv = getMoveInput();
+      const aim = getAimWorld();
+      triggerHeroDodge(mv[0] || (aim.x - G.hero.x), mv[1] || (aim.z - G.hero.z));
+    } else if (e.code === 'KeyR' || e.code === 'Digit4') {
+      useHealthPotion();
+    } else if (e.code === 'KeyE') {
+      tryInteract();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    U.keys.delete(e.code);
+  });
+
+  window.addEventListener('blur', dropTouches);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) dropTouches();
+  });
+  if (resizeFn) window.addEventListener('resize', resizeFn);
+}
