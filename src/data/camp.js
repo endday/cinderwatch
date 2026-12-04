@@ -1,0 +1,118 @@
+// 搜打撤的数据表：基地升级、材料、可开的容器。全是纯数据，逻辑在 gameplay/camp.js 和 gameplay/containers.js。
+
+// 基地升级：在营地花金币购买，永久生效。
+// base 是 1 级的价格，每级价格乘 1.9。
+export const BASE_UPGRADES = [
+  { id: 'vitality', name: '生命祝福', max: 5, base: 120, per: '生命上限 +8%' },
+  { id: 'might', name: '力量祝福', max: 5, base: 140, per: '攻击 +6%' },
+  { id: 'haste', name: '疾行祝福', max: 3, base: 200, per: '移动速度 +3%' },
+  { id: 'insight', name: '洞察祝福', max: 3, base: 160, per: '经验获取 +8%' },
+  { id: 'potions', name: '药剂架', max: 2, base: 180, per: '每次出发多带 1 瓶药水' },
+  { id: 'secure', name: '保险箱扩容', max: 2, base: 260, per: '保险箱 +1 格' },
+  { id: 'stash', name: '仓库扩建', max: 3, base: 150, per: '仓库容量 +12 格' },
+  { id: 'trader', name: '行商人脉', max: 3, base: 220, per: '卖出价格 +10%' },
+];
+
+export const upgradeCost = (def, lvl) => Math.round(def.base * Math.pow(1.9, lvl));
+
+// 开拓者等级里程碑（Lv.1~10）：不加任何战斗白字属性，只提供搜打撤功能、构筑与后勤增益。
+export const PIONEER_PERKS = [
+  { lvl: 1, title: '见习开拓者', desc: '初始解锁武器武技槽与第 2 主动技能槽' },
+  { lvl: 2, title: '搜刮熟练 I', desc: '开箱、搜尸、破解保险箱读条 -10%' },
+  { lvl: 3, title: '第 3 技能槽', desc: '解锁第 3 主动技能槽（F/3）' },
+  { lvl: 4, title: '行会投保 I', desc: '装备投保费用 -15%' },
+  { lvl: 5, title: '营地扩编 I', desc: '基地仓库容量永久 +6 格' },
+  { lvl: 6, title: '搜刮熟练 II', desc: '开箱、搜尸、破解保险箱读条累计 -20%' },
+  { lvl: 7, title: '行会商路', desc: '基地出售战利品价格 +8%' },
+  { lvl: 8, title: '行会投保 II', desc: '装备投保费用累计 -30%' },
+  { lvl: 9, title: '营地扩编 II', desc: '基地仓库容量永久累计 +12 格' },
+  { lvl: 10, title: '老练开拓者', desc: '撤离读条缩短 1 秒（5s→4s），搜刮读条累计 -25%' },
+];
+
+export const pioneerPerkOf = (lvl = 1) => PIONEER_PERKS.find(p => p.lvl === lvl) || PIONEER_PERKS[0];
+export const lootTimeMulOf = (lvl = 1) => (lvl >= 10 ? 0.75 : (lvl >= 6 ? 0.80 : (lvl >= 2 ? 0.90 : 1.0)));
+export const insuranceDiscOf = (lvl = 1) => (lvl >= 8 ? 0.70 : (lvl >= 4 ? 0.85 : 1.0));
+export const pioneerStashBonusOf = (lvl = 1) => (lvl >= 9 ? 12 : (lvl >= 5 ? 6 : 0));
+export const pioneerSellBonusOf = (lvl = 1) => (lvl >= 7 ? 0.08 : 0);
+export const extractTimeOf = (lvl = 1) => (lvl >= 10 ? 4 : 5);
+
+export const stashCapOf = (up, lvl = 1) => 24 + 12 * ((up && up.stash) || 0) + pioneerStashBonusOf(lvl);
+export const safeCapOf = up => 2 + ((up && up.secure) || 0);
+export const potionsOf = up => 3 + ((up && up.potions) || 0);
+export const sellMultOf = (up, lvl = 1) => 1 + 0.1 * ((up && up.trader) || 0) + pioneerSellBonusOf(lvl);
+
+// 材料与高价值杂物：不能穿，用来卖钱，带出去才算你的。
+export const JUNK = [
+  { id: 'shard', name: '灰烬残片', value: 12, minFloor: 0 },
+  { id: 'bone', name: '古旧骸骨', value: 16, minFloor: 0 },
+  { id: 'ore', name: '黯铁矿粒', value: 24, minFloor: 0 },
+  { id: 'talisman', name: '破损护符', value: 42, minFloor: 0 },
+  { id: 'oldCoin', name: '先王钱币', value: 65, minFloor: 0 },
+  { id: 'gem', name: '幽蓝晶石', value: 110, minFloor: 0 },
+  { id: 'heart', name: '裂隙之心', value: 180, minFloor: 0 },
+  // V1.3 高价值纯卖钱杂物（制造"背包满了丢什么"取舍）
+  { id: 'watch', name: '旧王怀表', value: 120, minFloor: 0, valuable: true },
+  { id: 'goblet', name: '鎏金圣杯', value: 260, minFloor: 0, valuable: true },
+  { id: 'antique', name: '灰烬古董匣', value: 480, minFloor: 0, valuable: true },
+];
+
+export const junkRarity = value => (value >= 180 ? 'legendary' : value >= 60 ? 'rare' : value >= 22 ? 'magic' : 'common');
+
+// 裂隙钥匙：带着它才能用钥匙裂隙撤离，用掉就没了；带回营地也能卖。
+export const RIFT_KEY = { id: 'riftKey', name: '裂隙钥匙', value: 250 };
+
+// 首领核心：任务物品，不可出售、不可拆解、不可放进保险箱（防自杀撤离逃课）
+export const BOSS_CORE = { id: 'bossCore', name: '首领核心', value: 300, noSafe: true, questItem: true };
+
+// 可开的容器（含读条时长 channel，以及新增的警报保险箱 safe）。
+export const CONTAINERS = {
+  crate:  { name: '补给木箱',   channel: 1.2, tint: [0.95, 0.8, 0.6],  glow: 0.10, gold: [10, 30],  junk: [1, 2], gear: 0.0,  gearRarity: [0.65, 0.35, 0.0],  key: 0,    consumable: 0.40, skillBook: 0 },
+  bones:  { name: '封存骨匣',   channel: 1.5, tint: [1.15, 1.1, 1.0],  glow: 0.08, gold: [15, 40],  junk: [1, 3], gear: 0.25, gearRarity: [0.60, 0.35, 0.05], key: 0.02, consumable: 0.15, skillBook: 0 },
+  coffin: { name: '殉葬宝匣',   channel: 2.0, tint: [0.8, 0.65, 1.05], glow: 0.16, gold: [30, 80],  junk: [1, 2], gear: 0.60, gearRarity: [0.40, 0.50, 0.10], key: 0.06, consumable: 0.20, skillBook: 0.03 },
+  relic:  { name: '圣物匣',     channel: 2.0, tint: [1.5, 1.25, 0.55], glow: 0.26, gold: [60, 150], junk: [1, 3], gear: 1.0,  gearRarity: [0.0,  0.60, 0.40], key: 0.20, consumable: 0,    skillBook: 0.08 },
+  safe:   { name: '警报保险箱', channel: 6.0, alarm: 40, tint: [2.0, 0.65, 0.35], glow: 0.34, gold: [200, 450], junk: [2, 3], gear: 1.0, gearRarity: [0.0, 0.0, 1.0], bonusRares: 2, key: 0.50, consumable: 1.0, skillBook: 0.15 },
+};
+
+// 每种地标旁放什么容器。
+export const POI_CONTAINERS = {
+  arena: ['relic', 'coffin', 'coffin'],
+  cathedral: ['relic', 'coffin', 'crate'],
+  courtyard: ['coffin', 'coffin', 'crate'],
+  graveyard: ['coffin', 'bones', 'bones'],
+  ruinTower: ['coffin', 'crate', 'bones'],
+  cave: ['bones', 'bones', 'crate'],
+  crossroads: ['crate', 'crate'],
+  sanctum: ['relic', 'crate'],
+};
+
+// 基地里的功能点：走到跟前按 E 打开哪个面板。铁砧不在这里，它一直走 G.forge。
+export const CAMP_STATIONS = {
+  campDepot: { tab: 'stash', name: '仓库', label: '整理装备 / 出售 / 投保', color: '#e6c07a', hex: 0xe6c07a, lI: 30 },
+  campBoard: { tab: 'bounty', name: '悬赏板', label: '接取悬赏', color: '#8ff2dc', hex: 0x8ff2dc, lI: 26 },
+  campAltar: { tab: 'upgrade', name: '升级台', label: '基地升级', color: '#b89cf0', hex: 0xb89cf0, lI: 26 },
+};
+
+// 悬赏：营地里接，完成自动领赏并换一张新的。单局类的目标只在成功撤离后计入。
+// tiers 是三档的目标数，pay 是对应的赏金；解锁的层数越深，越容易抽到高档。
+export const BOUNTY_SLOTS = 3;
+export const BOUNTY_REROLL = 40;
+export const BOUNTIES = [
+  { id: 'slay', name: '清剿令', stat: 'guardians', tiers: [2, 4, 8], pay: [110, 220, 420], desc: n => '单局击杀 ' + n + ' 只驻守者并撤离' },
+  { id: 'loot', name: '搜刮令', stat: 'boxes', tiers: [6, 12, 20], pay: [80, 180, 380], desc: n => '单局打开 ' + n + ' 个容器并撤离' },
+  { id: 'salvage', name: '拾荒令', stat: 'junk', tiers: [4, 8, 14], pay: [90, 200, 400], desc: n => '单局带回 ' + n + ' 件材料或杂物' },
+  { id: 'gold', name: '敛财令', stat: 'gold', tiers: [150, 400, 900], pay: [100, 220, 450], desc: n => '单局带回 ' + n + ' 金币' },
+  { id: 'extract', name: '生还者', stat: 'raids', tiers: [2, 5, 10], pay: [120, 280, 560], desc: n => '成功撤离 ' + n + ' 次' },
+  { id: 'boss', name: '猎首令', stat: 'boss', tiers: [1, 3, 6], pay: [260, 700, 1500], desc: n => '击杀 ' + n + ' 个首领并撤离' },
+  { id: 'deep', name: '深潜令', stat: 'visitedRed', tiers: [1, 2, 4], pay: [160, 360, 720], desc: n => '进入深区并活着撤离 ' + n + ' 次' },
+  { id: 'keyExit', name: '钥匙客', stat: 'keyExit', tiers: [1, 2, 4], pay: [220, 500, 1000], desc: n => '用裂隙钥匙撤离 ' + n + ' 次' },
+  { id: 'backstab', name: '暗影令', stat: 'backstabs', tiers: [3, 6, 12], pay: [130, 260, 520], desc: n => '单局背刺击杀 ' + n + ' 只怪并撤离' },
+  { id: 'goldLoot', name: '摸金令', stat: 'legendaryGear', tiers: [1, 2, 3], pay: [240, 520, 1100], desc: n => '带回 ' + n + ' 件暗金装备' },
+];
+
+export const BOUNTY_MAX_STATS = [];
+
+// 投保：给带入的装备花一笔小钱，阵亡后这件东西赔回仓库。按战力的一成二算，最少 25 金；受开拓者等级折扣影响。
+export const insuranceCost = (it, lvl = 1) => {
+  const base = Math.max(25, Math.round(((it && it.power) || 0) * 0.12));
+  return Math.max(20, Math.round(base * insuranceDiscOf(lvl)));
+};

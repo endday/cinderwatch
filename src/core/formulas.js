@@ -4,6 +4,7 @@
 export const SKILL_KEY_LABELS = ['RMB/1', 'Q/2', 'F/3'];
 
 export function calcSalvageGold(item) {
+  if (item && item.slot === 'junk') return item.value || 0;
   return Math.max(10, Math.round(((item && item.power) || 0) * 0.35));
 }
 
@@ -25,12 +26,18 @@ export function calcEnhanceCost(enhance) {
   return 60 + (enhance || 0) * 55;
 }
 
+// V1.3 开拓者升级所需经验（单级差额）：升2级100，3级200，4级350，5级550，之后每级+250，上限10级
+export const PIONEER_MAX_LVL = 10;
+const XP_TABLE = [100, 200, 350, 550, 800, 1050, 1300, 1550, 1800];
 export function calcXpNext(lvl) {
-  return Math.round(45 * Math.pow(1.38, Math.max(0, (lvl || 1) - 1)));
+  const i = Math.max(0, Math.floor((lvl || 1) - 1));
+  if (i < XP_TABLE.length) return XP_TABLE[i];
+  return XP_TABLE[XP_TABLE.length - 1] + (i - XP_TABLE.length + 1) * 250;
 }
 
 export function calcItemPower(it) {
   if (!it) return 0;
+  if (it.slot === 'junk') return it.value || 0;
   return Math.round(
     (it.dmg || 0) * 3.2 +
     (it.armor || 0) * 2.1 +

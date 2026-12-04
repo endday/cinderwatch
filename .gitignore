@@ -1,5 +1,6 @@
 .DS_Store
 node_modules/
+dist/
 tools/shots/
 *.video.mp4
 *.wav

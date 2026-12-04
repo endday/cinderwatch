@@ -1,8 +1,9 @@
 import * as THREE from '../core/three.js';
 import { TAU, clamp, lerp, smooth, rr, makeRng, h2, vnoise, fbm, C, mixC, mulC, dist2, swapRemove } from '../core/util.js';
-import { biomeFor } from '../data/biomes.js';
+import { biomeFor, BIOMES } from '../data/biomes.js';
 import { BH, CHUNK, NCH, CELL, ROAD_HALF, PATH_STEP, CHUNK_LOAD_R, CHUNK_UNLOAD_R } from './constants.js';
-import { genLayout } from './layout.js';
+import { genLayout, genCampLayout, genRaidLayout } from './layout.js';
+import { getRaidMap } from '../data/maps.js';
 import { Soup, COL, MAT, applyBiomePalette, setSoupRng, L_DIRT, L_ROCK, L_PLAIN, L_COBBLE } from '../render/gfx.js';
 import { LT, addFlame, removeFlame } from '../render/fx.js';
 import { buildChunkProps } from './flora.js';
@@ -25,9 +26,15 @@ export function insertBoxToBuckets(buckets, minX, maxX, minZ, maxZ, val) {
   insertBoxToGrid(buckets, CHUNK, NCH, minX, maxX, minZ, maxZ, val);
 }
 
-export function buildBoard(seed, index, hooks = {}) {
-  const lay = genLayout(seed, index);
-  const bio = biomeFor(index), RL = bio.relief;
+// kind 为 'camp' 建基地；'raid_fixed' 建固定布局搜打撤图；默认 'raid' 走随机图（保留兼容与裂隙乱流）
+export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = null) {
+  const camp = kind === 'camp';
+  const fixedRaid = kind === 'raid_fixed';
+  const mapDef = fixedRaid ? getRaidMap(mapOpts && mapOpts.mapId) : null;
+  const lay = camp ? genCampLayout(seed) : (fixedRaid ? genRaidLayout(mapDef, seed, mapOpts || {}) : genLayout(seed, index));
+  const bio = camp ? BIOMES[0] : (fixedRaid ? BIOMES[mapDef.biomeIndex || 0] : biomeFor(index));
+  // 基地的地势起伏压小，广场和围墙脚下更平
+  const RL = camp ? [bio.relief[0] * 0.45, bio.relief[1] * 0.5, bio.relief[2], bio.relief[3]] : bio.relief;
   applyBiomePalette(bio);
   const rng = makeRng((seed * 9176 + 11) >>> 0);
   const sd = (seed * 53) % 997;
@@ -45,8 +52,9 @@ export function buildBoard(seed, index, hooks = {}) {
     return h;
   };
 
-  // Assign POI elevation
-  for (const poi of lay.pois) poi.y = hBase(poi.x, poi.z) * 0.62;
+  // Assign POI elevation（基地里所有地标和门楼同一高度，广场才是平的）
+  lay.keep.y = hBase(lay.keep.x, lay.keep.z) * 0.58;
+  for (const poi of lay.pois) poi.y = camp ? lay.keep.y : hBase(poi.x, poi.z) * 0.62;
   lay.keep.y = hBase(lay.keep.x, lay.keep.z) * 0.58;
   lay.gate.y = lay.keep.y;
 
@@ -311,8 +319,88 @@ export function buildBoard(seed, index, hooks = {}) {
     env.push({ x: ponds[0].x, y: ponds[0].y + 0.9, z: ponds[0].z, c: 0x7fc8ff, I: 6, d: 7 });
   }
 
+  // 全局大型遮挡体（密林、乱石堆、巨岩），用于射线视线遮挡与弹道拦截
+  const globalOccluders = (lay.covers || []).map(c => ({ x: c.x, z: c.z, r: c.r, kind: c.kind }));
+
+  // 射线与圆的最近交点距离（未命中返回 maxDist）
+  const rayCircleDist = (ox, oz, dx, dz, cx, cz, cr, maxDist) => {
+    const fx = ox - cx, fz = oz - cz;
+    const b = fx * dx + fz * dz;
+    const c = fx * fx + fz * fz - cr * cr;
+    if (c <= 0) return maxDist; // 原点在遮挡体内部时放行，避免卡死自身视野
+    if (b > 0) return maxDist;
+    const disc = b * b - c;
+    if (disc < 0) return maxDist;
+    const t = -b - Math.sqrt(disc);
+    return (t >= 0 && t < maxDist) ? t : maxDist;
+  };
+
+  // 射线与线段胶囊体的最近交点距离（用于地标墙/断墙）
+  const rayCapsuleDist = (ox, oz, dx, dz, cap, maxDist) => {
+    const mx = (cap.ax + cap.bx) * 0.5, mz = (cap.az + cap.bz) * 0.5;
+    const halfLen = Math.hypot(cap.bx - cap.ax, cap.bz - cap.az) * 0.5;
+    // 用 3 个沿线段分布的圆做快速近似，避免复杂二次式分支
+    const r = Math.max(0.55, cap.r || 0.5);
+    let best = rayCircleDist(ox, oz, dx, dz, mx, mz, r, maxDist);
+    if (halfLen > 0.6) {
+      best = rayCircleDist(ox, oz, dx, dz, cap.ax, cap.az, r, best);
+      best = rayCircleDist(ox, oz, dx, dz, cap.bx, cap.bz, r, best);
+    }
+    return best;
+  };
+
+  const raycastOccluder = (ox, oz, dx, dz, maxDist) => {
+    let best = maxDist;
+    const oList = (B && B.occluders) || globalOccluders;
+    for (let i = 0; i < oList.length; i++) {
+      const o = oList[i];
+      // 快速包围盒过滤
+      const ex = o.x - ox, ez = o.z - oz;
+      if (Math.abs(ex) > best + o.r || Math.abs(ez) > best + o.r) continue;
+      best = rayCircleDist(ox, oz, dx, dz, o.x, o.z, o.r, best);
+    }
+    // 兼顾周围已加载区块里的较大墙体与巨石碰撞体
+    const rChunks = Math.min(2, Math.ceil(maxDist / CHUNK));
+    const ci0 = clamp(Math.floor((ox + BH) / CHUNK), 0, NCH - 1);
+    const cj0 = clamp(Math.floor((oz + BH) / CHUNK), 0, NCH - 1);
+    for (let dj = -rChunks; dj <= rChunks; dj++) {
+      const cj = cj0 + dj; if (cj < 0 || cj >= NCH) continue;
+      for (let di = -rChunks; di <= rChunks; di++) {
+        const ci = ci0 + di; if (ci < 0 || ci >= NCH) continue;
+        const ch = activeChunks.get(ci + ',' + cj);
+        if (!ch || !ch.occluders) continue;
+        const ocs = ch.occluders.circles;
+        for (let k = 0; k < ocs.length; k++) {
+          const o = ocs[k];
+          best = rayCircleDist(ox, oz, dx, dz, o.x, o.z, o.r, best);
+        }
+        const ops = ch.occluders.capsules;
+        for (let k = 0; k < ops.length; k++) {
+          best = rayCapsuleDist(ox, oz, dx, dz, ops[k], best);
+        }
+      }
+    }
+    return best;
+  };
+
+  const hasLineOfSight = (x0, z0, x1, z1) => {
+    const dx = x1 - x0, dz = z1 - z0;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.2) return true;
+    const hit = raycastOccluder(x0, z0, dx / dist, dz / dist, dist);
+    return hit >= dist - 0.25;
+  };
+
+  const zoneAt = (x, z) => {
+    if (mapDef && mapDef.zoneAt) return mapDef.zoneAt(x, z);
+    return 'green';
+  };
+
   const B = {
-    seed, index, lay, ponds, env, rng, sd, bio, hooks,
+    seed, index, kind, campR: lay.campR || 0, campWalkR: camp ? lay.campR - 1.2 : 0,
+    mapId: lay.mapId || null, mapDef: mapDef || null, covers: lay.covers || [],
+    occluders: globalOccluders, zoneAt, raycastOccluder, hasLineOfSight,
+    lay, ponds, env, rng, sd, bio, hooks,
     pois: lay.pois, roads: lay.roads, bridges: lay.bridges,
     kx: lay.kx, zc: lay.cave.z, keepY: lay.keep.y, keep: lay.keep, gate: lay.gate, cave: lay.cave,
     SP, swl, fallAt, mirrored: false,
@@ -328,6 +416,13 @@ export function buildBoard(seed, index, hooks = {}) {
     getLastDr: () => _dr,
     getLastDs: () => _ds,
     forEachColliderNear(x, z, onCircle, onCapsule) {
+      const oList = B.occluders || globalOccluders;
+      if (onCircle && oList.length) {
+        for (let i = 0; i < oList.length; i++) {
+          const o = oList[i];
+          if (Math.abs(o.x - x) <= o.r + 3 && Math.abs(o.z - z) <= o.r + 3) onCircle(o);
+        }
+      }
       const ci0 = clamp(Math.floor((x + BH) / CHUNK), 0, NCH - 1);
       const cj0 = clamp(Math.floor((z + BH) / CHUNK), 0, NCH - 1);
       for (let dj = -1; dj <= 1; dj++) {
@@ -349,8 +444,9 @@ export function buildBoard(seed, index, hooks = {}) {
     },
   };
 
-  // Warmup initial 3x3 region around the Keep gatehouse so frame 0 renders cleanly
+  // Warmup initial 3x3 region around the Keep gatehouse (and drop point if fixed raid)
   ensureChunksAround(B, lay.gate.x, lay.gate.z, 1);
+  if (lay.drop) ensureChunksAround(B, lay.drop.x, lay.drop.z, 1);
   return B;
 }
 
@@ -401,6 +497,7 @@ export function buildChunk(B, ci, cj) {
     key, ci, cj, cx, cz, xMin, xMax, zMin, zMax, kind: 'chunk',
     soup: new Soup(), water: new Soup(), extras: [],
     colliders: { circles: [], capsules: [] },
+    occluders: { circles: [], capsules: [] },
     fires: [], flames: [], HG, mesh: null, casterMesh: null, piece: null,
   };
 

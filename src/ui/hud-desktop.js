@@ -1,17 +1,22 @@
 import { clamp } from '../core/util.js';
-import { SKILL_KEY_LABELS, calcSkillCooldown } from '../core/formulas.js';
+import { SKILL_KEY_LABELS, calcSkillCooldown, PIONEER_MAX_LVL } from '../core/formulas.js';
 import { ELITE_AFFIXES } from '../data/monsters.js';
-import { SKILLS } from '../data/skills.js';
+import { SKILLS, skillMaxCharges } from '../data/skills.js';
+import { PIONEER_PERKS } from '../data/camp.js';
 import { G } from '../gameplay/state.js';
-import { fogLiveAt } from '../gameplay/fog.js';
+import { fogLiveAt, isHeroInDeepDark } from '../gameplay/fog.js';
+import { raidLeft, formatClock } from '../gameplay/raid.js';
+import { calcRaidLootValue, countBagConsumable } from '../gameplay/inventory.js';
+import { currentQuest, questLiveProgress } from '../gameplay/quests.js';
 import { addFloater } from '../gameplay/combat-text.js';
-import { triggerHeroAttack, triggerHeroDodge, useHealthPotion } from '../gameplay/skills.js';
+import { triggerHeroAttack, triggerHeroDodge, useHealthPotion, useTorch } from '../gameplay/skills.js';
 import {
   U, ROMAN, safeInsets, isCompact, triggerBtnFlash,
   getMoveInput, getSkillAim, castSlotWithFeedback, tryInteract, findNearbyInteract,
 } from './context.js';
 import { addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame } from './primitives.js';
 import { drawPixelOrb } from './orbs.js';
+import { openCampTab } from './camp.js';
 
 export function hasActiveBuffs(h) {
   if (!h || !h.buffs) return false;
@@ -63,25 +68,28 @@ export function drawTopLeft(ctx) {
   drawGothicPanel(ctx, x, y, w, hBox, { cornerSize: 7 });
 
   drawPxIcon(ctx, 'banner', x + 17, y + (compact ? 14 : 16), compact ? 1.4 : 2);
-  const bioNm = G.B && G.B.bio ? G.B.bio.name : '灰烬岛';
-  textC(ctx, 'Lv.' + h.lvl + ' · 第 ' + (G.level + 1) + ' 层', x + 30, y + (compact ? 13 : 15), compact ? 11.5 : 13, '#f0d89e', 'left', '700');
-  textC(ctx, bioNm, x + w - 10, y + (compact ? 13 : 15), compact ? 10 : 11, '#9e8f75', 'right', '500');
+  const bioNm = (G.B && G.B.mapDef && G.B.mapDef.name) || (G.B && G.B.bio ? G.B.bio.name : '灰烬边陲');
+  const camp = !!(G.B && G.B.kind === 'camp');
+  const zone = (!camp && G.B && G.B.zoneAt) ? G.B.zoneAt(h.x, h.z) : 'green';
+  const zoneLabel = zone === 'red' ? '深区' : (zone === 'yellow' ? '腹地' : '外围');
+  const zoneCol = zone === 'red' ? '#ff7a6a' : (zone === 'yellow' ? '#f2cf78' : '#8ff2b8');
+  textC(ctx, camp ? 'Lv.' + h.lvl + ' · 灰烬营地' : 'Lv.' + h.lvl + ' · ' + bioNm, x + 30, y + (compact ? 13 : 15), compact ? 11.5 : 13, '#f0d89e', 'left', '700');
+  if (!camp) textC(ctx, zoneLabel, x + w - 10, y + (compact ? 13 : 15), compact ? 10 : 11, zoneCol, 'right', '700');
 
   const rY = y + (compact ? 30 : 34);
   drawPxIcon(ctx, 'coin', x + 17, rY + 2, 1.4);
-  pxText(ctx, String(G.gold), x + 28, rY, 1.05, '#f0c862', 'left');
-  drawPxIcon(ctx, 'skull', x + (compact ? 96 : 112), rY + 2, 1.4);
-  pxText(ctx, String(G.slain), x + (compact ? 108 : 124), rY, 1.05, '#d6c6ac', 'left');
+  const dispGold = camp ? G.gold : calcRaidLootValue(h);
+  pxText(ctx, camp ? String(dispGold) : ('val ' + dispGold), x + 28, rY, 1.0, '#f0c862', 'left');
+  drawPxIcon(ctx, 'skull', x + (compact ? 124 : 148), rY + 2, 1.4);
+  pxText(ctx, String(G.slain), x + (compact ? 136 : 160), rY, 1.05, '#d6c6ac', 'left');
 
   const bx = x + 10, by = y + hBox - 11, bw = w - 20, bh = 5;
   ctx.fillStyle = '#09070b';
   ctx.fillRect(bx, by, bw, bh);
-  let objRatio = 1, objCol = '#b57b2e';
-  if (G.portal) objCol = '#58d6f5';
-  else if (G.bossAlive) objCol = '#d43535';
-  else if (G.floorTotal > 0) objRatio = clamp(G.floorSlain / G.floorTotal, 0, 1);
-  ctx.fillStyle = objCol;
-  ctx.fillRect(bx + 1, by + 1, Math.max(0, (bw - 2) * objRatio), bh - 2);
+  // 底部细条显示当前耐力百分比，直观读出连砍余量
+  const stamRatio = clamp((h.stamina || 0) / Math.max(1, h.maxStamina || 100), 0, 1);
+  ctx.fillStyle = h.stamina < 15 ? '#d9483b' : '#e0b24c';
+  ctx.fillRect(bx + 1, by + 1, Math.max(0, (bw - 2) * stamRatio), bh - 2);
 }
 
 export function drawTopCenterObjective(ctx) {
@@ -150,15 +158,32 @@ export function drawTopCenterObjective(ctx) {
     ctx.fillRect(bx + 14, by + 21, bw - 28, 7);
     ctx.fillStyle = m.elite ? '#d98c2b' : '#bd2b31';
     ctx.fillRect(bx + 15, by + 22, Math.max(0, (bw - 30) * r), 5);
-  } else if (G.phase === 'play') {
-    const msg = G.portal
-      ? '首领已陨落 · 传送门 [E]'
-      : '清剿怪群以唤醒首领 (' + G.floorSlain + '/' + G.floorTotal + ')';
-    const bw = Math.min(285, avail);
+  } else if (G.scene === 'raid' && G.phase === 'play') {
+    // V1.3：去掉清剿进度，显示剩余时间、撤离距离、深区黑暗提示与主线任务进度
+    const left = raidLeft();
+    const h = G.hero;
+    const q = currentQuest();
+    const qTxt = q ? (' · ' + q.title + ' ' + Math.min(q.target, questLiveProgress(q, G.raidLog, h)) + '/' + q.target) : '';
+    const gateDist = (h && G.portal) ? Math.round(Math.hypot(G.portal.x - h.x, G.portal.z - h.z)) : 0;
+    let msg, col = '#cbb994', border = '#574225';
+    if (G.collapse) { msg = '裂隙崩塌 · 每秒掉 3% 生命 · 立即撤离'; col = '#ff7a6a'; border = '#c23a2e'; }
+    else if (G.extracting > 0) { msg = '撤离中 ' + G.extracting.toFixed(1) + 's · 移动取消 / 受击回退'; col = '#8ff2c0'; border = '#5cf0a0'; }
+    else if (isHeroInDeepDark(h, G.B)) { msg = '深区摸黑 · 暴击减半/易伤+15% · [T]点火把 · 剩余 ' + formatClock(left); col = '#ffb870'; border = '#b8682e'; }
+    else {
+      msg = '剩余 ' + formatClock(left) + ' · 回响之门 ' + gateDist + 'm' + qTxt;
+      if (left < 120) { col = '#ff9a7a'; border = '#c23a2e'; }
+    }
+    const bw = Math.min(400, avail);
     const cx = pickCenter(bw);
     const bx = cx - bw * 0.5, by = 12 + padT;
-    drawGothicPanel(ctx, bx, by, bw, 26, { border: G.portal ? '#52c4e3' : '#574225' });
-    textC(ctx, msg, cx, by + 13, 11, G.portal ? '#8beaff' : '#cbb994', 'center', '600');
+    drawGothicPanel(ctx, bx, by, bw, 26, { border });
+    textC(ctx, msg, cx, by + 13, 11, col, 'center', '600');
+  } else if (G.phase === 'play') {
+    const bw = Math.min(220, avail);
+    const cx = pickCenter(bw);
+    const bx = cx - bw * 0.5, by = 12 + padT;
+    drawGothicPanel(ctx, bx, by, bw, 26, { border: '#574225' });
+    textC(ctx, '灰烬营地 · 出发门在北面的堡垒里', cx, by + 13, 11, '#cbb994', 'center', '600');
   }
 }
 
@@ -214,6 +239,17 @@ export function drawConsole(ctx) {
     ctx.lineWidth = 0.8;
     ctx.strokeRect(sx, xpY, segW, xpH);
   }
+  const activePerks = PIONEER_PERKS.filter(p => p.lvl > 1 && p.lvl <= h.lvl);
+  const nextPerk = PIONEER_PERKS.find(p => p.lvl > h.lvl);
+  const xpBody = [
+    '仅撤离结算获得经验；不加战斗属性，只解锁功能与后勤里程碑。',
+    activePerks.length ? ('已生效：' + activePerks.map(p => p.title).join('、')) : '已生效：初始双技能槽',
+    nextPerk ? (`下级 Lv.${nextPerk.lvl}：${nextPerk.title}（${nextPerk.desc}）`) : '已达满级，全部里程碑已解锁。',
+  ].join('\n');
+  addHit(xpX, xpY - 2, xpW, xpH + 6, () => {}, {
+    title: `开拓者 Lv.${h.lvl}/${PIONEER_MAX_LVL}` + (h.lvl < PIONEER_MAX_LVL ? ` · ${h.xp}/${h.xpNext} 经验` : ' · 已满级'),
+    body: xpBody,
+  });
 
   const startX = barX + 12;
   const sockY = barY + (compact ? 16 : 19);
@@ -229,24 +265,27 @@ export function drawConsole(ctx) {
       drawPxIcon(ctx, 'skSword', sx + sockSize * 0.5, sockY + sockSize * 0.44, 1.9);
       pxText(ctx, sLabels[0], sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#c9b489', 'center');
       addHit(sx, sockY, sockSize, sockSize, () => triggerHeroAttack(aimNow.x, aimNow.z), {
-        title: '左键 · 移动 / 斩击',
-        body: '点击移动或追击目标，Shift+左键原地挥砍，每次命中回复 9 点法力。',
+        title: '左键 · 移动 / 轻重击',
+        body: '点击移动或追击目标；短按轻击、长按蓄力重击（破甲破盾），近战命中回复 4 点耐力，Shift+左键原地攻击。',
       });
     } else if (i >= 1 && i <= 3) {
       const slotIdx = i - 1;
       const sl = h.skillSlots ? h.skillSlots[slotIdx] : null;
       const sk = sl ? SKILLS[sl.id] : null;
       const cd = (h.skillCds && h.skillCds[slotIdx]) || 0;
-      const noMana = !!(sk && h.mana < sk.mana);
+      const isSpell = !!(sk && sk.type === 'spell');
+      const charges = isSpell ? ((h.skillCharges && h.skillCharges[slotIdx]) || 0) : 0;
+      const maxCh = isSpell ? skillMaxCharges(sk.id, sl.rank || 1) : 0;
+      const noRes = !!(sk && (isSpell ? charges <= 0 : ((sk.stamina || 0) > 0 && h.stamina < sk.stamina)));
 
       drawSocketFrame(ctx, sx, sockY, sockSize, {
         active: hov && !!sk,
-        border: noMana ? '#38629e' : (sk ? '#8a6933' : '#3a2d20'),
+        border: noRes ? '#38629e' : (sk ? '#8a6933' : '#3a2d20'),
       });
 
       if (sk) {
-        drawPxIcon(ctx, sk.icon, sx + sockSize * 0.5, sockY + sockSize * 0.44, 1.9, (cd > 0 || noMana) ? 0.45 : 1);
-        if (noMana && cd <= 0) {
+        drawPxIcon(ctx, sk.icon, sx + sockSize * 0.5, sockY + sockSize * 0.44, 1.9, (cd > 0 || noRes) ? 0.45 : 1);
+        if (noRes && cd <= 0) {
           ctx.fillStyle = 'rgba(26, 72, 165, 0.35)';
           ctx.fillRect(sx + 2, sockY + 2, sockSize - 4, sockSize - 4);
         }
@@ -257,22 +296,24 @@ export function drawConsole(ctx) {
           ctx.fillRect(sx + 2, sockY + 2 + (sockSize - 4) * (1 - frac), sockSize - 4, (sockSize - 4) * frac);
           pxText(ctx, cd >= 10 ? Math.ceil(cd) + '' : cd.toFixed(1), sx + sockSize * 0.5, sockY + sockSize * 0.36, 1.15, '#f6d68c', 'center');
         }
-        pxText(ctx, ROMAN[sl.rank || 1] || String(sl.rank || 1), sx + 4, sockY + 3, 0.9, '#ffd76d', 'left');
-        pxText(ctx, '' + sk.mana, sx + sockSize - 4, sockY + 3, 0.9, noMana ? '#ff6969' : '#6cb7ff', 'right');
+        pxText(ctx, slotIdx === 0 ? '武' : (ROMAN[sl.rank || 1] || 'I'), sx + 4, sockY + 3, 0.85, '#ffd76d', 'left');
+        const costTxt = isSpell ? (charges + '/' + maxCh) : (sk.stamina > 0 ? ('' + sk.stamina) : '');
+        if (costTxt) pxText(ctx, costTxt, sx + sockSize - 4, sockY + 3, 0.85, noRes ? '#ff6969' : (isSpell ? '#7fd0ff' : '#f2c860'), 'right');
         pxText(ctx, sLabels[i], sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#c9b489', 'center');
 
+        const resLine = isSpell ? ('剩余记忆 ' + charges + '/' + maxCh + ' · 冷却 ' + sk.cd + 's') : ((sk.stamina ? '消耗耐力 ' + sk.stamina + ' · ' : '') + '冷却 ' + sk.cd + 's');
         addHit(sx, sockY, sockSize, sockSize, () => castSlotWithFeedback(slotIdx), {
-          title: sk.name + ' (' + (ROMAN[sl.rank || 1] || 'I') + ')',
-          body: '消耗 ' + sk.mana + ' 法力 · 冷却 ' + sk.cd + 's\n' + (typeof sk.desc === 'function' ? sk.desc(sl.rank || 1) : (sk.desc || '')),
+          title: sk.name + (slotIdx === 0 ? ' [武器武技]' : ''),
+          body: resLine + '\n' + (typeof sk.desc === 'function' ? sk.desc(sl.rank || 1) : (sk.desc || '')),
         });
       } else {
         ctx.strokeStyle = 'rgba(130, 105, 65, 0.28)';
         ctx.strokeRect(sx + 7, sockY + 7, sockSize - 14, sockSize - 14);
-        textC(ctx, '空槽', sx + sockSize * 0.5, sockY + sockSize * 0.42, 10, '#5a4e42', 'center');
+        textC(ctx, slotIdx === 2 && h.lvl < 3 ? '3级开' : '空槽', sx + sockSize * 0.5, sockY + sockSize * 0.42, 9.5, '#5a4e42', 'center');
         pxText(ctx, sLabels[i], sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#6e6050', 'center');
         addHit(sx, sockY, sockSize, sockSize, () => {}, {
           title: '空技能槽 [' + sLabels[i] + ']',
-          body: '升级角色后可从暗黑祭坛三选一学习新技能。',
+          body: slotIdx === 2 && h.lvl < 3 ? '开拓者达到 3 级后解锁第 3 技能槽。' : '带回技能书后可在营地仓库配置主动技能。',
         });
       }
     } else if (i === 4) {
@@ -289,16 +330,18 @@ export function drawConsole(ctx) {
         const mv = getMoveInput();
         const dx = mv[0] || (aimNow.x - h.x), dz = mv[1] || (aimNow.z - h.z);
         triggerHeroDodge(dx, dz);
-      }, { title: '幽影闪避 [Space]', body: '短暂无敌冲刺并脱困。' });
+      }, { title: '翻滚 [Space] · 耐力 25', body: '0.34s 无敌翻滚，可打断读条和蓄力。' });
     } else {
-      const pots = h.potions || 0;
+      const pots = Math.max(h.potions || 0, countBagConsumable(h, 'potion'));
+      const torches = countBagConsumable(h, 'torch');
+      const arrows = countBagConsumable(h, 'arrow');
       drawSocketFrame(ctx, sx, sockY, sockSize, { active: hov && pots > 0, border: pots > 0 ? '#a14343' : '#3a2d20' });
       drawPxIcon(ctx, 'skPotion', sx + sockSize * 0.5, sockY + sockSize * 0.44, 1.9, pots > 0 ? 1 : 0.35);
       pxText(ctx, 'x' + pots, sx + sockSize - 4, sockY + 3, 0.95, pots > 0 ? '#ff8b8b' : '#6c5a5a', 'right');
-      pxText(ctx, sLabels[5], sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#c9b489', 'center');
-      addHit(sx, sockY, sockSize, sockSize, () => useHealthPotion(), {
-        title: '血瓶 [R / 4]',
-        body: '立即恢复 48% 最大生命 (剩余 ' + pots + '/' + h.maxPotions + ')',
+      pxText(ctx, 'R/T', sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#c9b489', 'center');
+      addHit(sx, sockY, sockSize, sockSize, (btn) => (btn === 2 ? useTorch() : useHealthPotion()), {
+        title: '补给 [R 喝药 / T 火把]',
+        body: '治疗药水 ×' + pots + '（读条 1.2s 回 45% 血）\n火把 ×' + torches + (h.torchT > 0 ? (' · 燃烧剩 ' + Math.ceil(h.torchT) + 's') : '') + '\n箭矢 ×' + arrows,
       });
     }
   }
@@ -308,15 +351,22 @@ export function drawConsole(ctx) {
   const utilX = Math.min(rightOrbCX + orbDia * 0.5 + 8, U.W - padR - uBtn - 8);
   const utilTopY = botY - (uBtn * 2 + uGap);
   const bagNew = h.bag && h.bag.length > 0;
-  const nearForge = !!(G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
+  const inCamp = G.scene === 'camp';
+  // 铁砧是基地的功能：局内出生点旁虽然放着一座，但不能用（和按 E 一样）
+  const nearForge = !!(inCamp && G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
+  // 营地里背包就是仓库：这个按钮和 B / I / Tab 一样打开仓库面板
+  const bagOpen = U.invOpen || U.campTab === 'stash';
 
   if (utilX >= rightOrbCX + orbDia * 0.5 + 2) {
-    drawSocketFrame(ctx, utilX, utilTopY, uBtn, { active: U.invOpen || isHover(utilX, utilTopY, uBtn, uBtn) });
+    drawSocketFrame(ctx, utilX, utilTopY, uBtn, { active: bagOpen || isHover(utilX, utilTopY, uBtn, uBtn) });
     drawPxIcon(ctx, 'bag', utilX + uBtn * 0.5, utilTopY + uBtn * 0.5, 2);
     if (bagNew) pxText(ctx, String(h.bag.length), utilX + uBtn - 3, utilTopY + 2, 0.85, '#f2cf78', 'right');
-    addHit(utilX, utilTopY, uBtn, uBtn, () => { U.invOpen = !U.invOpen; if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; } }, {
-      title: '行囊与属性 [I / Tab]',
-      body: '查看角色属性、穿戴装备或分解战利品。',
+    addHit(utilX, utilTopY, uBtn, uBtn, () => {
+      if (inCamp) { openCampTab('stash'); return; }
+      U.invOpen = !U.invOpen; if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
+    }, {
+      title: inCamp ? '仓库 [B / I]' : '行囊与属性 [I / Tab]',
+      body: inCamp ? '带入的装备、仓库、出售和投保。' : '查看角色属性、穿戴装备或分解战利品。',
     });
 
     const fy = utilTopY + uBtn + uGap;
@@ -326,14 +376,16 @@ export function drawConsole(ctx) {
     });
     drawPxIcon(ctx, 'forge', utilX + uBtn * 0.5, fy + uBtn * 0.5, 2, nearForge ? 1 : 0.4);
     addHit(utilX, fy, uBtn, uBtn, () => {
-      if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; } }
-      else addFloater(h.x, h.y + 1.5, h.z, '需靠近灰烬铁砧开启', '#d9984e', 1.0);
+      if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; U.campTab = null; } }
+      else addFloater(h.x, h.y + 1.5, h.z, inCamp ? '需靠近灰烬铁砧' : '铁砧只能在营地使用', '#d9984e', 1.0);
     }, {
       title: '灰烬铁砧 [E]',
-      body: nearForge ? '点击打开赌博盲盒与装备强化。' : '请先返回中央安全区靠近灰烬铁砧。',
+      body: nearForge ? '点击打开赌博盲盒与装备强化。' : (inCamp ? '走到基地里的灰烬铁砧旁使用。' : '回营地的灰烬铁砧才能使用。'),
     });
   }
 
   drawPixelOrb(ctx, 'hp', leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
-  drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.mana, h.maxMana, U._visMana, U.manaDeny > 0);
+  // 右球实时显示耐力（V1.3 取消法力值）
+  const visStam = clamp((h.stamina || 0) / Math.max(1, h.maxStamina || 100), 0, 1);
+  drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.stamina || 0, h.maxStamina || 100, visStam, U.manaDeny > 0);
 }

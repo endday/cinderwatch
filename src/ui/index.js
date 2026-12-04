@@ -12,7 +12,9 @@ import { drawMinimap, drawWorldMapModal } from './minimap.js';
 import { drawTopLeft, drawTopCenterObjective, drawConsole } from './hud-desktop.js';
 import { drawVirtualJoystick, drawMobileConsole } from './hud-mobile.js';
 import { drawPauseModal, drawSkillAltarModal, drawForgeModal, drawInventoryModal, drawDefeatModal } from './modals.js';
+import { drawCampPanel, drawRiftMenu, drawExtractBar, drawRaidResult } from './camp.js';
 import { drawWorldOverlays, drawHoverTooltip, drawBannerAndCoins } from './world-overlay.js';
+import { drawItemMenu } from './item-menu.js';
 import { initInput } from './input.js';
 
 export function resize() {
@@ -56,7 +58,7 @@ export function update(rdt) {
     if (c.t >= c.dur) U._coins.splice(i, 1);
   }
 
-  if (G.paused || U.invOpen || U.forgeOpen || U.worldMapOpen || (G.hero && G.hero.skillChoice) || G.phase !== 'play') {
+  if (G.paused || U.invOpen || U.forgeOpen || U.worldMapOpen || U.campTab || U.riftSel || (G.hero && G.hero.skillChoice) || G.phase !== 'play') {
     clearActiveTouchControls();
   }
   if (U._joy.id !== null) {
@@ -113,12 +115,18 @@ export function draw() {
   if (isTouchHud()) drawMobileConsole(ctx);
   else drawConsole(ctx);
 
+  drawExtractBar(ctx);
   if (U.invOpen) drawInventoryModal(ctx);
   if (U.forgeOpen) drawForgeModal(ctx);
   if (U.worldMapOpen) drawWorldMapModal(ctx);
+  if (U.campTab) drawCampPanel(ctx);
   if (G.hero && G.hero.skillChoice) drawSkillAltarModal(ctx);
   drawPauseModal(ctx);
+  if (U.riftSel) drawRiftMenu(ctx);
   if (G.phase === 'defeat') drawDefeatModal(ctx);
+  if (G.phase === 'over') drawRaidResult(ctx);
+  // 右键菜单画在所有面板之后，它的点击区域才排在最上面
+  if (U.itemMenu) drawItemMenu(ctx);
 
   drawBannerAndCoins(ctx);
   drawHoverTooltip(ctx);
@@ -148,6 +156,12 @@ export const UI = {
   set forgeOpen(v) { U.forgeOpen = !!v; },
   get worldMapOpen() { return U.worldMapOpen; },
   set worldMapOpen(v) { U.worldMapOpen = !!v; },
+  get campTab() { return U.campTab; },
+  set campTab(v) { U.campTab = v || null; U.campSel = null; },
+  get riftSel() { return U.riftSel; },
+  set riftSel(v) { U.riftSel = v || null; },
+  get itemMenu() { return U.itemMenu; },
+  set itemMenu(v) { U.itemMenu = v || null; },
   get invTab() { return U.invTab; },
   set invTab(v) { U.invTab = v === 'skills' ? 'skills' : 'gear'; U.invConfirm = null; },
   get invSel() { return U.invSel; },

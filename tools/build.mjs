@@ -1,80 +1,44 @@
 #!/usr/bin/env node
+// 用 Vite 把游戏构建成单文件 dist/index.html，校验后同步到仓库根的 index.html。
+//   node tools/build.mjs            构建、校验，并发布到 ./index.html
+//   node tools/build.mjs --check    只构建和校验，不覆盖 ./index.html
+//   node tools/build.mjs --minify   压缩构建
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import * as esbuild from 'esbuild';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.dirname(__dirname);
-
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
-const flags = new Set(args.filter(a => a.startsWith('--')));
-const extraOuts = args.filter(a => !a.startsWith('--'));
+const checkOnly = args.includes('--check');
+const viteArgs = args.filter(a => a === '--minify');
+const distHtml = path.join(ROOT, 'dist', 'index.html');
+const rootHtml = path.join(ROOT, 'index.html');
 
-const checkOnly = flags.has('--check');
-const watchMode = flags.has('--watch');
-const minify = flags.has('--minify');
-
-function emitHtml(code) {
-  if (/<\/script/i.test(code)) {
-    throw new Error('Bundled JavaScript contains forbidden </script tag');
-  }
-  const shellPath = path.join(ROOT, 'src', 'shell.html');
-  const shell = fs.readFileSync(shellPath, 'utf8');
-  if (!shell.includes('/*__BUNDLE__*/')) {
-    throw new Error('src/shell.html is missing /*__BUNDLE__*/ placeholder');
-  }
-  const html = shell.replace('/*__BUNDLE__*/', () => code);
-  const outs = [path.join(ROOT, 'index.html'), ...extraOuts];
-  for (const out of outs) {
-    fs.writeFileSync(out, html, 'utf8');
-  }
-  console.log(`built ${html.length} bytes (bundle ${code.length} bytes) -> ${outs.join(', ')}`);
-}
-
-function checkSyntax(code) {
-  const tmpFile = path.join(os.tmpdir(), `cinderwatch-check-${process.pid}.js`);
-  try {
-    fs.writeFileSync(tmpFile, code, 'utf8');
-    execFileSync(process.execPath, ['--check', tmpFile], { stdio: 'pipe' });
-  } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
-  }
-}
-
-const buildOptions = {
-  entryPoints: [path.join(ROOT, 'src', 'app', 'main.js')],
-  bundle: true,
-  format: 'iife',
-  platform: 'browser',
-  target: ['es2020'],
-  treeShaking: true,
-  minify,
-  write: false,
-  logLevel: 'info',
-  plugins: [
-    {
-      name: 'cinderwatch-post-build',
-      setup(build) {
-        build.onEnd(result => {
-          if (result.errors.length > 0) return;
-          const out = result.outputFiles && result.outputFiles[0];
-          if (!out) return;
-          const code = out.text;
-          if (checkOnly) checkSyntax(code);
-          emitHtml(code);
-        });
-      },
-    },
-  ],
+const fail = message => {
+  console.error('build check failed: ' + message);
+  process.exit(1);
 };
 
-if (watchMode) {
-  const ctx = await esbuild.context(buildOptions);
-  await ctx.watch();
-  console.log('watching src/ for changes...');
-} else {
-  await esbuild.build(buildOptions);
+// 返回内联脚本的长度；有任何问题就退出。
+function check(html) {
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  if (!scripts.length) fail('dist/index.html has no script');
+  for (const [, attrs, body] of scripts) {
+    if (/\bsrc\s*=/i.test(attrs)) fail('dist/index.html still references an external script: <script' + attrs + '>');
+    if (/<\/script/i.test(body)) fail('inline script contains a </script tag');
+  }
+  if (/<link\b[^>]*rel=["']?stylesheet/i.test(html)) fail('dist/index.html still references an external stylesheet');
+  if (html.length < 100000) fail('dist/index.html is only ' + html.length + ' bytes');
+  return scripts[scripts.length - 1][2].length;
 }
+
+execFileSync(process.execPath, [path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', ...viteArgs], {
+  cwd: ROOT,
+  stdio: 'inherit',
+});
+
+const html = fs.readFileSync(distHtml, 'utf8');
+const scriptLength = check(html);
+if (!checkOnly) fs.writeFileSync(rootHtml, html);
+console.log(`${checkOnly ? 'checked' : 'built'} ${html.length} bytes (inline script ${scriptLength} bytes) -> ${checkOnly ? distHtml : rootHtml}`);

@@ -1,0 +1,610 @@
+// 营地（基地）和一局的开始、结算（V1.3：撤离价值结算经验、主线任务链、技能书学习与配置、引导局）。
+import { rnd, clamp } from '../core/util.js';
+import { BUS } from '../core/bus.js';
+import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
+import { calcXpNext, calcSalvageGold, PIONEER_MAX_LVL } from '../core/formulas.js';
+import {
+  BASE_UPGRADES, upgradeCost, stashCapOf, safeCapOf, potionsOf, sellMultOf,
+  BOUNTIES, BOUNTY_SLOTS, BOUNTY_REROLL, BOUNTY_MAX_STATS, insuranceCost, pioneerPerkOf,
+} from '../data/camp.js';
+import { SKILLS, skillMaxCharges } from '../data/skills.js';
+import { RARITY } from '../data/items.js';
+import { DEFAULT_MAP_ID } from '../data/maps.js';
+import { G, CAMP } from './state.js';
+import { starterGear } from './hero.js';
+import {
+  recalcHeroStats, equipItem, salvageItem, addConsumableToBag,
+  countBagConsumable, calcRaidLootValue, weaponClassOf,
+} from './inventory.js';
+import { refillSkillCharges } from './skills.js';
+import { openRiftPortal, findSpawnSpot } from './floor.js';
+import { scatterContainers } from './containers.js';
+import { revealFogDisc } from './fog.js';
+import { surfaceY } from './physics.js';
+import { checkCampQuest, checkRaidQuestOnExtract } from './quests.js';
+
+const SLOTS = ['weapon', 'shield', 'armor', 'helm'];
+
+export const CAMP_SAVE_VERSION = 3;
+
+export function newCampState() {
+  return {
+    version: CAMP_SAVE_VERSION,
+    gold: 0, stash: [], equip: { weapon: null, shield: null, armor: null, helm: null },
+    lvl: 1, xp: 0,
+    skills: [null, { id: 'warcry', rank: 1 }, null],
+    learnedSkills: ['warcry'],
+    pendingPicks: 0,
+    startFloor: 0, unlockedFloor: 0,
+    unlockedMaps: [DEFAULT_MAP_ID],
+    selectedMap: DEFAULT_MAP_ID,
+    questIdx: 0, questDone: false, tutorialDone: false,
+    up: {},
+    runs: 0, extracts: 0, deaths: 0, deepest: 1, boardSeed: 0, boardIndex: 0, bounties: [],
+  };
+}
+
+const isItem = it => !!(it && typeof it === 'object' && typeof it.name === 'string' && RARITY[it.rarity] && typeof it.slot === 'string');
+
+// 从存档恢复；低于当前大版本号的旧档自动重置，避免旧版数值成长污染当前搜打撤体验
+export function loadCamp(storage = null) {
+  const c = newCampState();
+  const raw = STORAGE.getJSON(STORAGE_KEYS.camp, null, storage);
+  const d = raw && (raw.version | 0) >= CAMP_SAVE_VERSION ? raw : null;
+  if (d) {
+    c.gold = Math.max(0, Math.round(+d.gold || 0));
+    c.lvl = clamp(Math.round(+d.lvl || 1), 1, PIONEER_MAX_LVL);
+    c.xp = Math.max(0, Math.round(+d.xp || 0));
+    c.pendingPicks = 0; // V1.3 取消局内三选一
+    c.unlockedFloor = clamp(Math.round(+d.unlockedFloor || 0), 0, 60);
+    c.startFloor = clamp(Math.round(+d.startFloor || 0), 0, c.unlockedFloor);
+    c.questIdx = clamp(Math.round(+d.questIdx || 0), 0, 20);
+    c.questDone = !!d.questDone;
+    c.tutorialDone = !!d.tutorialDone || (+d.extracts || 0) > 0;
+    c.runs = Math.max(0, Math.round(+d.runs || 0));
+    c.extracts = Math.max(0, Math.round(+d.extracts || 0));
+    c.deaths = Math.max(0, Math.round(+d.deaths || 0));
+    c.deepest = Math.max(1, Math.round(+d.deepest || 1));
+    c.boardSeed = Math.round(+d.boardSeed || 0);
+    c.boardIndex = Math.max(0, Math.round(+d.boardIndex || 0));
+    for (const def of BASE_UPGRADES) {
+      const lv = Math.round(+((d.up && d.up[def.id]) || 0));
+      if (lv > 0) c.up[def.id] = clamp(lv, 0, def.max);
+    }
+    c.stash = (Array.isArray(d.stash) ? d.stash : []).filter(isItem).slice(0, stashCapOf(c.up, c.lvl));
+    if (d.equip && typeof d.equip === 'object') {
+      for (const s of SLOTS) c.equip[s] = isItem(d.equip[s]) && d.equip[s].slot === s ? d.equip[s] : null;
+    }
+    const learned = new Set(['warcry']);
+    if (Array.isArray(d.learnedSkills)) {
+      for (const id of d.learnedSkills) if (SKILLS[id] && SKILLS[id].learnable) learned.add(id);
+    }
+    if (Array.isArray(d.skills)) {
+      c.skills = [0, 1, 2].map(i => {
+        const s = d.skills[i];
+        if (s && SKILLS[s.id] && s.rank >= 1 && s.rank <= 5) {
+          if (SKILLS[s.id].learnable) learned.add(s.id);
+          return { id: s.id, rank: Math.round(s.rank) };
+        }
+        return i === 1 ? { id: 'warcry', rank: 1 } : null;
+      });
+    }
+    c.learnedSkills = Array.from(learned);
+  }
+  c.bounties = (Array.isArray(d && d.bounties) ? d.bounties : [])
+    .filter(b => b && BOUNTIES.some(x => x.id === b.id) && b.target > 0 && b.pay > 0)
+    .slice(0, BOUNTY_SLOTS);
+  for (const k of Object.keys(c)) CAMP[k] = c[k];
+  ensureStarterKit();
+  ensureBounties();
+  if (raw && !d) saveCamp(storage);
+  return CAMP;
+}
+
+// ---------- 技能学习与槽位配置 ----------
+
+export function learnSkill(skillId) {
+  if (!SKILLS[skillId] || !SKILLS[skillId].learnable) return false;
+  if (!Array.isArray(CAMP.learnedSkills)) CAMP.learnedSkills = ['warcry'];
+  if (CAMP.learnedSkills.includes(skillId)) return false;
+  CAMP.learnedSkills.push(skillId);
+  // 若第 2 或已解锁的第 3 槽为空，自动装上方便直接体验
+  if (!CAMP.skills[1]) CAMP.skills[1] = { id: skillId, rank: 1 };
+  else if (CAMP.lvl >= 3 && !CAMP.skills[2]) CAMP.skills[2] = { id: skillId, rank: 1 };
+  saveCamp();
+  return true;
+}
+
+export function equipSkillToSlot(slotIdx, skillId) {
+  if (slotIdx !== 1 && slotIdx !== 2) return false; // 第 1 槽（0）绑定武器武技
+  if (slotIdx === 2 && (CAMP.lvl || 1) < 3) return false;
+  if (!SKILLS[skillId] || !(CAMP.learnedSkills || []).includes(skillId)) return false;
+  CAMP.skills[slotIdx] = { id: skillId, rank: 1 };
+  if (G.hero && G.scene === 'camp') {
+    G.hero.skillSlots[slotIdx] = { id: skillId, rank: 1 };
+    refillSkillCharges(G.hero);
+  }
+  saveCamp();
+  return true;
+}
+
+// ---------- 开拓者永久经验（仅撤离结算发放） ----------
+
+export function awardPioneerXp(amount) {
+  const gain = Math.max(0, Math.round(amount * (1 + 0.08 * ((CAMP.up && CAMP.up.insight) || 0))));
+  if (gain <= 0 || CAMP.lvl >= PIONEER_MAX_LVL) return { gain: 0, leveled: 0, unlockedPerks: [] };
+  CAMP.xp += gain;
+  let leveled = 0;
+  const unlockedPerks = [];
+  while (CAMP.lvl < PIONEER_MAX_LVL && CAMP.xp >= calcXpNext(CAMP.lvl)) {
+    CAMP.xp -= calcXpNext(CAMP.lvl);
+    CAMP.lvl++;
+    leveled++;
+    unlockedPerks.push(pioneerPerkOf(CAMP.lvl));
+  }
+  if (CAMP.lvl >= PIONEER_MAX_LVL) CAMP.xp = 0;
+  if (G.hero) {
+    G.hero.lvl = CAMP.lvl;
+    G.hero.xp = CAMP.xp;
+    G.hero.xpNext = calcXpNext(CAMP.lvl);
+    recalcHeroStats(G.hero, false);
+  }
+  return { gain, leveled, unlockedPerks };
+}
+
+// ---------- 悬赏 ----------
+
+export function drawBounty() {
+  const def = BOUNTIES[Math.floor(rnd() * BOUNTIES.length)];
+  const maxTier = Math.min(2, Math.floor((CAMP.unlockedFloor | 0) / 2));
+  const tier = Math.max(0, Math.min(2, maxTier - (rnd() < 0.35 ? 1 : 0)));
+  return { id: def.id, tier, target: def.tiers[tier], pay: def.pay[tier], prog: 0 };
+}
+
+export const bountyDef = b => BOUNTIES.find(x => x.id === (b && b.id)) || BOUNTIES[0];
+export const bountyDesc = b => bountyDef(b).desc(b.target);
+
+export function ensureBounties() {
+  if (!Array.isArray(CAMP.bounties)) CAMP.bounties = [];
+  const seen = new Set(CAMP.bounties.map(b => b.id));
+  let guard = 0;
+  while (CAMP.bounties.length < BOUNTY_SLOTS && guard++ < 50) {
+    const b = drawBounty();
+    if (seen.has(b.id)) continue;
+    seen.add(b.id);
+    CAMP.bounties.push(b);
+  }
+  return CAMP.bounties;
+}
+
+export function rerollBounties() {
+  if (CAMP.gold < BOUNTY_REROLL) {
+    BUS.emit('sfx', { name: 'uiDeny', gain: 0.5 });
+    return false;
+  }
+  CAMP.gold -= BOUNTY_REROLL;
+  CAMP.bounties = [];
+  ensureBounties();
+  saveCamp();
+  return true;
+}
+
+export function applyBounties(log) {
+  const done = [];
+  for (let i = 0; i < CAMP.bounties.length; i++) {
+    const b = CAMP.bounties[i], def = bountyDef(b);
+    const amount = Math.max(0, +log[def.stat] || 0);
+    b.prog = BOUNTY_MAX_STATS.includes(def.stat) ? Math.max(b.prog, Math.min(amount, b.target)) : Math.min(b.target, b.prog + amount);
+    if (b.prog >= b.target) {
+      CAMP.gold += b.pay;
+      done.push({ name: def.name, pay: b.pay });
+      const taken = new Set(CAMP.bounties.filter((x, j) => j !== i).map(x => x.id));
+      let fresh = drawBounty();
+      for (let tries = 0; taken.has(fresh.id) && tries < 20; tries++) fresh = drawBounty();
+      CAMP.bounties[i] = fresh;
+    }
+  }
+  saveCamp();
+  return done;
+}
+
+// ---------- 投保 ----------
+
+export function insureEquipped(slot) {
+  const h = G.hero;
+  const it = h && h.equip ? h.equip[slot] : null;
+  if (G.scene !== 'camp' || !it) return false;
+  if (it.insured) return false;
+  const cost = insuranceCost(it, CAMP.lvl);
+  if (CAMP.gold < cost) {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    return false;
+  }
+  CAMP.gold -= cost;
+  it.insured = true;
+  saveCamp();
+  BUS.emit('sfx', { name: 'coin', x: h.x, z: h.z, gain: 0.7, p: 0.5 });
+  return true;
+}
+
+export function saveCamp(storage = null) {
+  return STORAGE.setJSON(STORAGE_KEYS.camp, CAMP, storage);
+}
+
+export function resetCamp(storage = null) {
+  Object.assign(CAMP, newCampState());
+  ensureStarterKit();
+  ensureBounties();
+  return saveCamp(storage);
+}
+
+export function ensureStarterKit() {
+  if (CAMP.equip.weapon && CAMP.equip.shield) return;
+  const st = starterGear();
+  if (!CAMP.equip.weapon) CAMP.equip.weapon = st.weapon;
+  if (!CAMP.equip.shield) CAMP.equip.shield = st.shield;
+}
+
+export const stashFree = () => stashCapOf(CAMP.up, CAMP.lvl) - CAMP.stash.length;
+
+export function campStore(it) {
+  if (!it) return false;
+  // 技能书带回营地直接学会（已学过的放仓库卖钱）
+  if (it.slot === 'skillbook' && it.skillId && learnSkill(it.skillId)) {
+    return true;
+  }
+  if (stashFree() > 0) {
+    CAMP.stash.unshift(it);
+    return true;
+  }
+  if (!it.questItem) {
+    CAMP.gold += Math.round(calcSalvageGold(it) * sellMultOf(CAMP.up, CAMP.lvl));
+  }
+  return false;
+}
+
+export function syncHeroFromCamp(h, inCamp) {
+  h.lvl = CAMP.lvl;
+  h.xp = CAMP.xp;
+  h.xpNext = calcXpNext(h.lvl);
+  h.skillSlots = [
+    null,
+    CAMP.skills[1] ? { id: CAMP.skills[1].id, rank: CAMP.skills[1].rank } : { id: 'warcry', rank: 1 },
+    (CAMP.lvl >= 3 && CAMP.skills[2]) ? { id: CAMP.skills[2].id, rank: CAMP.skills[2].rank } : null,
+  ];
+  h.skillCds = [0, 0, 0];
+  h.pendingPicks = 0;
+  h.skillChoice = null;
+  h.equip = CAMP.equip;
+  h.bag = inCamp ? CAMP.stash : [];
+  h.safe = new Array(safeCapOf(CAMP.up)).fill(null);
+  h.potions = Math.min(h.maxPotions || 5, potionsOf(CAMP.up));
+  recalcHeroStats(h, true);
+  refillSkillCharges(h);
+
+  // 进局出发时补齐基础随身补给（药水、火把；拿短弓自带 40 支箭）
+  if (!inCamp) {
+    // 优先从仓库带消耗品，不够则保底发基础火把和箭矢方便开荒
+    for (let i = CAMP.stash.length - 1; i >= 0; i--) {
+      const it = CAMP.stash[i];
+      if (it && it.slot === 'consumable') {
+        if (addConsumableToBag(h, it.cid, it.qty || 1) === 0) CAMP.stash.splice(i, 1);
+      }
+    }
+    if (countBagConsumable(h, 'torch') < 2) addConsumableToBag(h, 'torch', 2 - countBagConsumable(h, 'torch'));
+    if (weaponClassOf(h.equip.weapon) === 'bow' && countBagConsumable(h, 'arrow') < 40) {
+      addConsumableToBag(h, 'arrow', 40 - countBagConsumable(h, 'arrow'));
+    }
+  }
+}
+
+export function syncHeroToCamp(h) {
+  if (!h) return;
+  CAMP.lvl = h.lvl;
+  CAMP.xp = h.xp;
+  CAMP.skills = [
+    null,
+    h.skillSlots && h.skillSlots[1] ? { id: h.skillSlots[1].id, rank: h.skillSlots[1].rank } : CAMP.skills[1],
+    h.skillSlots && h.skillSlots[2] ? { id: h.skillSlots[2].id, rank: h.skillSlots[2].rank } : CAMP.skills[2],
+  ];
+  CAMP.pendingPicks = 0;
+}
+
+function enterCampMode() {
+  syncHeroFromCamp(G.hero, true);
+  G.scene = 'camp';
+  G.level = 0;
+  G.slain = 0;
+  G.raidGold = 0;
+  G.runT = 0;
+  G.raidT = 0;
+  G.raidStep = 0;
+  G.raidMul = 1;
+  G.stormWarned = false;
+  G.collapse = false;
+  G.extracting = 0;
+  G.extractTarget = null;
+  G.channel = null;
+  G.result = null;
+  G.raidLog = null;
+  if (!CAMP.boardSeed) CAMP.boardSeed = G.B.seed;
+  saveCamp();
+  BUS.emit('ui:closeModals');
+  if (CAMP.runs === 0 && CAMP.extracts === 0 && CAMP.deaths === 0) {
+    BUS.emit('ui:banner', { title: '灰烬营地 · 走近建筑按 E 使用，北面出发门进入灰烬边陲', dur: 5, danger: false });
+  }
+}
+
+function startRaidFloor(B) {
+  const first = G.runT === 0;
+  if (first) {
+    syncHeroFromCamp(G.hero, false);
+    G.slain = 0;
+    G.raidGold = 0;
+    G.raidLog = { boxes: 0, scavengers: 0, guardians: 0, boss: 0, keyExit: 0, backstabs: 0, visitedRed: 0, pois: 0 };
+  }
+  G.raidLimit = 1200;
+  G.raidT = 0;
+  G.raidStep = 0;
+  G.raidMul = 1;
+  G.stormWarned = false;
+  G.collapse = false;
+  G.collapseAcc = 0;
+  G.extracting = 0;
+  G.extractTarget = null;
+  G.channel = null;
+  BUS.emit('ui:closeModals');
+  const isTut = !!(B && B.lay && B.lay.tutorial);
+  const title = isTut
+    ? '引导局 · 开一个箱子，沿路前往北境堡垒回响之门撤离'
+    : '进入灰烬边陲 · 限时 20 分钟 · 带着战利品活着撤离';
+  BUS.emit('ui:banner', { title, dur: 4.0, danger: false });
+}
+
+export function onFloorReady(B) {
+  if (B.kind === 'camp' || G.scene !== 'raid') {
+    enterCampMode();
+    return;
+  }
+  G.exits.length = 0;
+  if (B.kind === 'raid_fixed' && B.mapDef) {
+    // 回响之门在北境堡垒门洞前（离深区最远、无条件撤离）
+    const ge = B.mapDef.gateExit || { x: B.gate.x, z: B.gate.z + 3.4 };
+    openRiftPortal(ge.x, ge.z, true);
+    // 激活 2 个钥匙裂隙（腹地外侧靠近深区）
+    for (const ke of (B.lay && B.lay.activeKeyExits) || []) {
+      const [x, z] = findSpawnSpot(B, ke.x, ke.z, 2.5);
+      G.exits.push({
+        x, y: surfaceY(B, x, z), z, kind: 'key', need: 'key', name: ke.name || '钥匙裂隙', alive: true,
+        lI: 26, lCol: 0x5cf0a0, lx: x, ly: 0, lz: z, lseed: rnd() * 9,
+      });
+    }
+    const hx = G.hero ? G.hero.x : B.gate.x;
+    const hz = G.hero ? G.hero.z : B.gate.z;
+    scatterContainers(B, hx, hz);
+    startRaidFloor(B);
+    return;
+  }
+
+  // 兼容随机图模式（裂隙乱流 / 旧单测）
+  const gx = B.gate.x, gz = B.gate.z;
+  openRiftPortal(gx, gz + 3.4, true);
+  scatterContainers(B, gx, gz);
+  const far = (B.pois || [])
+    .filter(p => p.type !== 'keep')
+    .map(p => ({ p, d: Math.hypot(p.x - gx, p.z - gz) }))
+    .sort((a, b) => b.d - a.d)
+    .slice(0, 2);
+  for (const f of far) {
+    const away = Math.hypot(f.p.x - gx, f.p.z - gz) || 1;
+    const d = f.p.clearR + 3;
+    const [x, z] = findSpawnSpot(B, f.p.x - (f.p.x - gx) / away * d, f.p.z - (f.p.z - gz) / away * d, 2.5);
+    G.exits.push({
+      x, y: surfaceY(B, x, z), z, kind: 'key', need: 'key', name: '钥匙裂隙', alive: true,
+      lI: 26, lCol: 0x5cf0a0, lx: x, ly: 0, lz: z, lseed: rnd() * 9,
+    });
+  }
+  startRaidFloor(B);
+}
+
+export function onBossDefeated(e) {
+  if (G.scene !== 'raid') return;
+  if (G.raidLog) G.raidLog.boss = (G.raidLog.boss || 0) + 1;
+  const x = e && e.x !== undefined ? e.x : 0, z = e && e.z !== undefined ? e.z : 0;
+  revealFogDisc(x, z, 6.0, false, true);
+  BUS.emit('sfx', { name: 'horn', x, z, gain: 0.95 });
+  BUS.emit('ui:banner', { title: '驻区首领已倒下！搜刮遗骸带走首领核心并撤离！', dur: 3.8, danger: false });
+}
+
+export function onGearEnhanced() {
+  if (G.scene === 'camp') {
+    checkCampQuest('enhance', campStore, learnSkill, saveCamp);
+  }
+}
+
+export function settleRaid(kind) {
+  const h = G.hero;
+  const bag = h && h.bag ? h.bag.slice() : [];
+  const safe = h && h.safe ? h.safe.filter(Boolean) : [];
+  const gear = h && h.equip ? SLOTS.map(s => h.equip[s]).filter(Boolean) : [];
+  const raidValue = calcRaidLootValue(h);
+  const report = {
+    kind,
+    floor: G.level + 1,
+    time: Math.round(G.runT),
+    kills: Math.max(0, G.slain),
+    lvl: CAMP.lvl,
+    xpGain: 0,
+    leveled: 0,
+    unlockedPerks: [],
+    raidValue,
+    gold: 0,
+    goldLost: 0,
+    kept: [],
+    lost: [],
+    safe,
+    bounties: [],
+    questDone: null,
+    insured: [],
+  };
+  CAMP.runs++;
+  const L = G.raidLog || {};
+  if (kind === 'extract') {
+    // 先判定主线任务（需要读取当前包里的稀有装备/首领核心）
+    report.questDone = checkRaidQuestOnExtract(L, h, campStore, learnSkill);
+
+    for (const it of bag) campStore(it);
+    for (const it of safe) campStore(it);
+    CAMP.gold += G.raidGold;
+    report.gold = G.raidGold;
+    report.kept = bag.concat(safe);
+    CAMP.extracts++;
+    CAMP.tutorialDone = true;
+    CAMP.deepest = Math.max(CAMP.deepest, G.level + 1);
+    CAMP.unlockedFloor = Math.max(CAMP.unlockedFloor, G.level + 1);
+
+    // V1.3 4.3：撤离结算经验（基础 30 + 带出值 10% 上限 200 + 完成主线 50）
+    const valCap = G.level === 0 ? 200 : (G.level === 1 ? 350 : 500);
+    const rawXp = 30 + Math.min(valCap, Math.round(raidValue * 0.10)) + (report.questDone ? 50 : 0);
+    const xpRes = awardPioneerXp(rawXp);
+    report.xpGain = xpRes.gain;
+    report.leveled = xpRes.leveled;
+    report.unlockedPerks = xpRes.unlockedPerks || [];
+    report.lvl = CAMP.lvl;
+
+    const allBrought = bag.concat(safe);
+    report.bounties = applyBounties({
+      kills: Math.max(0, G.slain),
+      guardians: L.guardians || 0,
+      backstabs: L.backstabs || 0,
+      visitedRed: L.visitedRed || 0,
+      boxes: L.boxes || 0,
+      boss: L.boss || 0,
+      keyExit: L.keyExit || 0,
+      floor: G.level + 1,
+      gold: G.raidGold,
+      raids: 1,
+      junk: allBrought.filter(it => it.slot === 'junk').length,
+      legendaryGear: allBrought.filter(it => it.rarity === 'legendary' && it.slot !== 'quest').length,
+    });
+  } else {
+    const insured = gear.filter(it => it.insured);
+    report.lost = gear.filter(it => !it.insured).concat(bag);
+    for (const it of insured) { it.insured = false; campStore(it); }
+    report.insured = insured;
+    report.goldLost = G.raidGold;
+    for (const it of safe) campStore(it);
+    CAMP.deaths++;
+    CAMP.equip = { weapon: null, shield: null, armor: null, helm: null };
+  }
+  for (const it of gear.concat(bag, safe)) if (it) it.insured = false;
+  syncHeroToCamp(h);
+  ensureStarterKit();
+  CAMP.startFloor = clamp(CAMP.startFloor, 0, CAMP.unlockedFloor);
+  saveCamp();
+  G.extracting = 0;
+  G.extractTarget = null;
+  G.channel = null;
+  G.scene = 'result';
+  G.result = report;
+  BUS.emit('ui:closeModals');
+  BUS.emit('game:setPhase', 'over');
+  return report;
+}
+
+export function departRaid() {
+  if (G.scene !== 'camp' || G.phase !== 'play' || !G.hero) return false;
+  ensureStarterKit();
+  CAMP.runs++;
+  CAMP.startFloor = clamp(CAMP.startFloor | 0, 0, CAMP.unlockedFloor | 0);
+  saveCamp();
+  G.level = CAMP.startFloor;
+  G.scene = 'raid';
+  G.runT = 0;
+  G.hero = null;
+  G.nextBoard = {
+    seed: G.boardSeed++,
+    index: 0,
+    kind: 'raid_fixed',
+    mapOpts: { mapId: CAMP.selectedMap || DEFAULT_MAP_ID, tutorial: !CAMP.tutorialDone },
+  };
+  BUS.emit('ui:closeModals');
+  BUS.emit('game:setPhase', 'crumble');
+  return true;
+}
+
+export function returnToCamp() {
+  if (G.scene !== 'result') return false;
+  G.scene = 'camp';
+  G.level = 0;
+  G.hero = null;
+  G.result = null;
+  G.nextBoard = { seed: CAMP.boardSeed, index: 0, kind: 'camp' };
+  BUS.emit('ui:closeModals');
+  BUS.emit('game:setPhase', 'crumble');
+  return true;
+}
+
+export function equipFromStash(idx) {
+  const h = G.hero, it = h && h.bag ? h.bag[idx] : null;
+  if (G.scene !== 'camp' || !it) return false;
+  if (it.slot === 'skillbook' && it.skillId) {
+    if (learnSkill(it.skillId)) {
+      h.bag.splice(idx, 1);
+      BUS.emit('ui:banner', { title: '学会技能：' + SKILLS[it.skillId].name, dur: 2.2, danger: false });
+      return true;
+    }
+    return false;
+  }
+  if (it.slot === 'junk' || it.slot === 'consumable' || it.slot === 'quest') return false;
+  equipItem(it, idx);
+  return true;
+}
+
+export function unequipToStash(slot) {
+  const h = G.hero;
+  const it = h && h.equip ? h.equip[slot] : null;
+  if (G.scene !== 'camp' || !it) return false;
+  if (stashFree() <= 0) {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    return false;
+  }
+  h.equip[slot] = null;
+  CAMP.stash.unshift(it);
+  recalcHeroStats(h, false);
+  BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
+  return true;
+}
+
+export function sellFromStash(idx) {
+  if (G.scene !== 'camp') return false;
+  return salvageItem(idx);
+}
+
+export function buyUpgrade(id) {
+  const def = BASE_UPGRADES.find(u => u.id === id);
+  if (!def) return false;
+  const lvl = CAMP.up[id] || 0;
+  if (lvl >= def.max) return false;
+  const cost = upgradeCost(def, lvl);
+  if (CAMP.gold < cost) {
+    BUS.emit('sfx', { name: 'uiDeny', gain: 0.5 });
+    return false;
+  }
+  CAMP.gold -= cost;
+  CAMP.up[id] = lvl + 1;
+  saveCamp();
+  const h = G.hero;
+  if (h && G.scene === 'camp') recalcHeroStats(h, false);
+  BUS.emit('sfx', { name: 'buildDone', x: h ? h.x : 0, z: h ? h.z : 0, gain: 0.8, p: 0.5 });
+  return true;
+}
+
+export function setStartFloor(n) {
+  CAMP.startFloor = clamp(Math.round(n), 0, Math.max(0, CAMP.unlockedFloor | 0));
+}
+
+export function onHeroDied() {
+  if (G.scene === 'raid') settleRaid('death');
+  else BUS.emit('game:setPhase', 'defeat');
+}

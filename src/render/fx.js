@@ -35,6 +35,7 @@ export function scheduleShadows(busy) {
 }
 
 export function lightFlash(x, y, z, color, intensity, dur, range = 24) {
+  if (!LT.flashes || !LT.flashes.length) return; // 灯光池还没初始化时（比如单元测试）直接跳过
   let best = LT.flashes[0];
   for (const f of LT.flashes) { if (f.t >= 1) { best = f; break; } if (f.l.intensity < best.l.intensity) best = f; }
   best.l.position.set(x, y, z); best.l.color.set(color); best.l.distance = range; best.i0 = intensity; best.t = 0; best.dur = dur; best.l.intensity = intensity;

@@ -13,7 +13,9 @@ import { breakChestsAround } from '../gameplay/combat.js';
 import { castSkillSlot } from '../gameplay/skills.js';
 import { equipItem, salvageItem, salvageLowRarity, pickupGroundLoot, itemDisplayName } from '../gameplay/inventory.js';
 import { activateShrine } from '../gameplay/loot.js';
-import { enterRiftPortal } from '../gameplay/floor.js';
+import { nearestContainer, beginOpenContainer, nearestCorpse, beginLootCorpse } from '../gameplay/containers.js';
+import { riftOptions } from '../gameplay/raid.js';
+import { CONTAINERS, CAMP_STATIONS } from '../data/camp.js';
 
 export const BAYER4 = [
   [0, 8, 2, 10],
@@ -50,6 +52,7 @@ export const U = {
 
   _isTouch: false,
   autoAtk: true,
+  stealthToggle: false,
   _joy: {
     id: null,
     ox: 0, oy: 0,
@@ -74,6 +77,13 @@ export const U = {
   _visMana: 1,
   _visXp: 0,
   _gambleMsg: null,
+  // 右键菜单：{ where, slot 或 idx, uid, x, y }。能做什么见 gameplay/item-actions.js，画法见 ui/item-menu.js
+  itemMenu: null,
+  // 搜打撤界面状态
+  campTab: null,        // 营地里打开的面板：null | 'stash' | 'upgrade'
+  campSel: null,        // 仓库面板里选中的东西
+  campScroll: 0,        // 仓库列表滚到了第几行
+  riftSel: null,        // 站在裂隙旁按 E 后选中的裂隙 { kind, idx }
 
   _hpOrb: null,
   _mpOrb: null,
@@ -439,23 +449,95 @@ export function castSlotWithFeedback(slotIdx) {
     return;
   }
   const sk = SKILLS[sl.id];
-  if (sk && h.mana < sk.mana) pulseManaDeny();
+  if (sk) {
+    if (sk.type === 'spell' && (!h.skillCharges || (h.skillCharges[slotIdx] || 0) <= 0)) pulseManaDeny();
+    else if ((sk.stamina || 0) > 0 && h.stamina < sk.stamina) pulseManaDeny();
+  }
   const aim = getSkillAim(sk ? sk.id : 'skill');
   castSkillSlot(slotIdx, aim.x, aim.z);
+}
+
+// 离英雄最近、可以按 E 的裂隙：出生点的门，或者局内的撤离点。
+export function nearRift(h) {
+  let best = null, bd = 3.8;
+  if (G.portal) {
+    const d = Math.hypot(h.x - G.portal.x, h.z - G.portal.z);
+    if (d < bd) { bd = d; best = { kind: 'portal' }; }
+  }
+  for (let i = 0; i < G.exits.length; i++) {
+    const e = G.exits[i];
+    if (!e || !e.alive) continue;
+    const d = Math.hypot(h.x - e.x, h.z - e.z);
+    if (d < bd) { bd = d; best = { kind: 'exit', idx: i }; }
+  }
+  return best;
+}
+
+// 离英雄最近的功能点（仓库、悬赏板、升级台）。
+export function nearStation(h, r = 3.2) {
+  let best = null, bd = r;
+  for (const s of G.stations) {
+    if (!s || !s.alive) continue;
+    const d = Math.hypot(h.x - s.x, h.z - s.z);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+
+// 在一件东西上右键：在鼠标处弹出它能做的操作。触屏没有右键，用详情区里的按钮。
+export function openItemMenu(target) {
+  if (isTouchHud() || !target) return false;
+  U.itemMenu = Object.assign({}, target, { x: U.mx, y: U.my });
+  U.invConfirm = null;
+  return true;
+}
+
+export function closeItemMenu() {
+  U.itemMenu = null;
 }
 
 export function tryInteract() {
   const h = G.hero;
   if (!h || h.dead || G.phase !== 'play') return false;
-  if (G.portal && Math.hypot(h.x - G.portal.x, h.z - G.portal.z) < 3.8) {
-    enterRiftPortal();
+  if (G.extracting > 0) return false;
+  const inRaid = G.scene === 'raid';
+  // 裂隙：弹菜单选撤离还是深入
+  const rift = nearRift(h);
+  if (rift) {
+    U.riftSel = rift;
+    U.invOpen = false;
+    U.forgeOpen = false;
+    U.worldMapOpen = false;
+    BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
     return true;
   }
-  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.2) {
+  // 半径比建筑门前的使用点（3.5 米）远一点，站在使用点上就能按到
+  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) {
+    if (inRaid) {
+      addFloater(h.x, h.y + 1.7, h.z, '铁砧只能在营地使用', '#cbb892', 1.0);
+      return true;
+    }
     U.forgeOpen = !U.forgeOpen;
-    if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; }
+    if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; U.campTab = null; }
     return true;
   }
+  // 营地里：走到功能点跟前，打开它对应的面板；圣坛、宝箱、容器和掉落物都是局内的
+  if (!inRaid) {
+    const st = nearStation(h);
+    if (!st) return false;
+    U.campTab = CAMP_STATIONS[st.kind].tab;
+    U.campSel = null;
+    U.campScroll = 0;
+    U.invOpen = false;
+    U.forgeOpen = false;
+    U.worldMapOpen = false;
+    BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
+    return true;
+  }
+  const box = nearestContainer(h, 2.6);
+  if (box) return beginOpenContainer(box);
+  const cp = nearestCorpse(h, 2.6);
+  if (cp) return beginLootCorpse(cp);
   if (G.shrines) {
     let bestS = null, bestD = 2.8;
     for (const s of G.shrines) {
@@ -487,12 +569,30 @@ export function tryInteract() {
 export function findNearbyInteract() {
   const h = G.hero;
   if (!h || h.dead || G.phase !== 'play') return null;
-  if (G.portal && Math.hypot(h.x - G.portal.x, h.z - G.portal.z) < 4.2) {
-    return { kind: 'portal', label: '[E] 进入下一层裂隙', color: '#6ae0ff', obj: G.portal };
+  const inRaid = G.scene === 'raid';
+  const rift = nearRift(h);
+  if (rift) {
+    if (!inRaid) return { kind: 'rift', label: '[E] 出发门 · 进入裂隙', color: '#8ff2dc', obj: G.portal };
+    const opt = riftOptions(rift);
+    const tag = opt && opt.canDeep ? ' · 撤离 / 深入' : (opt && !opt.canExtract ? ' · 需要裂隙钥匙' : ' · 撤离');
+    return { kind: 'rift', label: '[E] ' + (opt ? opt.name : '裂隙') + tag, color: '#6ee7ff', obj: G.portal };
   }
-  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.4) {
-    return { kind: 'forge', label: '[E] 灰烬铁砧 · 赌博 / 强化', color: '#ffae47', obj: G.forge };
+  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) {
+    return { kind: 'forge', label: inRaid ? '灰烬铁砧 · 回营地才能用' : '[E] 灰烬铁砧 · 赌博 / 强化', color: '#ffae47', obj: G.forge };
   }
+  if (!inRaid) {
+    const st = nearStation(h, 3.4);
+    if (!st) return null;
+    const def = CAMP_STATIONS[st.kind];
+    return { kind: 'station', label: '[E] ' + def.name + ' · ' + def.label, color: def.color, obj: st };
+  }
+  const box = nearestContainer(h, 3.0);
+  if (box) {
+    const def = CONTAINERS[box.kind] || CONTAINERS.crate;
+    return { kind: 'container', label: '[E] ' + (box.kind === 'safe' ? '破解 ' : '搜刮 ') + (box.customName || def.name) + ' (' + (def.channel || 1.2) + 's)', color: box.kind === 'safe' ? '#ff7a48' : '#e6c07a', obj: box };
+  }
+  const cp = nearestCorpse(h, 3.0);
+  if (cp) return { kind: 'corpse', label: '[E] 搜刮 ' + cp.name + ' (' + (cp.channel || 1.5) + 's)', color: '#f0cf88', obj: cp };
   if (G.shrines) {
     for (const s of G.shrines) {
       if (!s.used && Math.hypot(h.x - s.x, h.z - s.z) < 3.0) {

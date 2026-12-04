@@ -1,16 +1,17 @@
 import { PI, TAU, clamp } from '../core/util.js';
 import { calcSkillCooldown } from '../core/formulas.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
-import { SKILLS } from '../data/skills.js';
+import { SKILLS, skillMaxCharges } from '../data/skills.js';
 import { G } from '../gameplay/state.js';
 import { addFloater } from '../gameplay/combat-text.js';
-import { triggerHeroAttack, triggerHeroDodge, useHealthPotion } from '../gameplay/skills.js';
+import { triggerHeroDodge, useHealthPotion, useTorch } from '../gameplay/skills.js';
 import {
   U, ROMAN, safeInsets, isCompact, joyMaxR, isTouchHud,
   triggerBtnFlash, banner, getMoveInput, getJoyWorldDir, getCombatAim, castSlotWithFeedback,
 } from './context.js';
 import { addHit, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame, drawRoundSocket } from './primitives.js';
 import { drawPixelOrb } from './orbs.js';
+import { openCampTab } from './camp.js';
 import { hasActiveBuffs, drawBuffRow, drawInteractPrompt } from './hud-desktop.js';
 
 export function drawVirtualJoystick(ctx) {
@@ -186,12 +187,16 @@ export function drawMobileConsole(ctx) {
   if (bagNew) pxText(ctx, String(h.bag.length), sx1 + uSock - 3, sockY + 2, 0.85, '#f2cf78', 'right');
   addHit(sx1, sockY, uSock, uSock, () => {
     triggerBtnFlash('bag');
+    // 营地里背包就是仓库，打开带卖出和投保的仓库面板
+    if (G.scene === 'camp') { openCampTab('stash'); return; }
     U.invOpen = !U.invOpen;
     if (U.invOpen) U.forgeOpen = false;
   }, null, { flashId: 'bag', pad: 4 });
 
   const sx2 = startX + 2 * (uSock + uGap);
-  const nearForge = !!(G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
+  // 铁砧是基地的功能，局内不能用（和交互提示一样）
+  const inCamp = G.scene === 'camp';
+  const nearForge = !!(inCamp && G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
   drawSocketFrame(ctx, sx2, sockY, uSock, {
     active: U.forgeOpen || (U._btnFlash.forge || 0) > 0,
     border: nearForge ? '#c27e35' : '#3a2d20',
@@ -199,8 +204,8 @@ export function drawMobileConsole(ctx) {
   drawPxIcon(ctx, 'forge', sx2 + uSock * 0.5, sockY + uSock * 0.5, 1.85, nearForge ? 1 : 0.4);
   addHit(sx2, sockY, uSock, uSock, () => {
     triggerBtnFlash('forge');
-    if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) U.invOpen = false; }
-    else addFloater(h.x, h.y + 1.5, h.z, '需靠近灰烬铁砧开启', '#d9984e', 1.0);
+    if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; U.campTab = null; } }
+    else addFloater(h.x, h.y + 1.5, h.z, inCamp ? '需靠近灰烬铁砧' : '铁砧只能在营地使用', '#d9984e', 1.0);
   }, null, { flashId: 'forge', pad: 4 });
 
   drawPixelOrb(ctx, 'hp', leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
@@ -214,10 +219,9 @@ export function drawMobileConsole(ctx) {
     flash: U._btnFlash.atk || 0,
   });
   drawPxIcon(ctx, 'skSword', atkCX, atkCY - 5, compact ? 2.5 : 2.8);
-  textC(ctx, '普攻', atkCX, atkCY + (compact ? 17 : 19), compact ? 10.5 : 11.5, '#f2d89f', 'center', '700');
+  textC(ctx, '普攻/蓄', atkCX, atkCY + (compact ? 17 : 19), compact ? 10 : 11, '#f2d89f', 'center', '700');
   addHit(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2, () => {
-    const aimNow = getCombatAim('attack');
-    triggerHeroAttack(aimNow.x, aimNow.z);
+    // 短按轻击、长按 0.22s 直接蓄力，由 updateHero 统一处理，避免按下瞬间甩轻击破背刺
   }, null, { shape: 'circle', cx: atkCX, cy: atkCY, r: atkR, holdAtk: true, combatCircle: true, pad: 8, flashId: 'atk' });
 
   const degs = [180, 143, 106, 69];
@@ -252,7 +256,10 @@ export function drawMobileConsole(ctx) {
       const sl = h.skillSlots ? h.skillSlots[slotIdx] : null;
       const sk = sl ? SKILLS[sl.id] : null;
       const cd = (h.skillCds && h.skillCds[slotIdx]) || 0;
-      const noMana = !!(sk && h.mana < sk.mana);
+      const isSpell = !!(sk && sk.type === 'spell');
+      const charges = isSpell ? ((h.skillCharges && h.skillCharges[slotIdx]) || 0) : 0;
+      const maxCh = isSpell ? skillMaxCharges(sk.id, sl.rank || 1) : 0;
+      const noMana = !!(sk && (isSpell ? charges <= 0 : ((sk.stamina || 0) > 0 && h.stamina < sk.stamina)));
       const maxCd = sk ? calcSkillCooldown(sk, sl.rank || 1, (h.stats && h.stats.cdr) || 1) : 1;
       const cdFrac = (sk && cd > 0) ? clamp(cd / maxCd, 0, 1) : 0;
       const flashId = 'sk' + slotIdx;
@@ -277,8 +284,9 @@ export function drawMobileConsole(ctx) {
         if (cd > 0) {
           pxText(ctx, cd >= 10 ? Math.ceil(cd) + '' : cd.toFixed(1), bx, by - 2, 1.1, '#f6d68c', 'center');
         }
-        pxText(ctx, ROMAN[sl.rank || 1] || String(sl.rank || 1), bx - btnR + 7, by - btnR + 6, 0.85, '#ffd76d', 'left');
-        pxText(ctx, '' + sk.mana, bx, by + btnR - 9, 0.85, noMana ? '#ff6969' : '#7ac2ff', 'center');
+        pxText(ctx, slotIdx === 0 ? '武' : (ROMAN[sl.rank || 1] || 'I'), bx - btnR + 7, by - btnR + 6, 0.85, '#ffd76d', 'left');
+        const cTxt = isSpell ? (charges + '/' + maxCh) : (sk.stamina > 0 ? ('' + sk.stamina) : '');
+        if (cTxt) pxText(ctx, cTxt, bx, by + btnR - 9, 0.85, noMana ? '#ff6969' : '#7ac2ff', 'center');
       } else {
         textC(ctx, '技' + (slotIdx + 1), bx, by, 10.5, '#5a4e42', 'center', '600');
       }
@@ -290,7 +298,8 @@ export function drawMobileConsole(ctx) {
     }
   }
 
-  const autoW = compact ? 62 : 70;
+  // V1.3 手机端保留潜行切换按钮 + 火把按钮 + 自动近战开关
+  const autoW = compact ? 56 : 64;
   const autoH = compact ? 21 : 23;
   const autoX = atkCX - autoW * 0.5;
   const autoY = atkCY + atkR + (compact ? 7 : 8);
@@ -299,11 +308,36 @@ export function drawMobileConsole(ctx) {
     glow: U.autoAtk,
     noRivets: true,
   });
-  textC(ctx, U.autoAtk ? '自动: 开' : '自动: 关', atkCX, autoY + autoH * 0.5, compact ? 10 : 11, U.autoAtk ? '#ffe08a' : '#8f826c', 'center', '700');
+  textC(ctx, U.autoAtk ? '自动:开' : '自动:关', atkCX, autoY + autoH * 0.5, compact ? 9.5 : 10.5, U.autoAtk ? '#ffe08a' : '#8f826c', 'center', '700');
   addHit(autoX, autoY, autoW, autoH, () => {
     triggerBtnFlash('auto');
     U.autoAtk = !U.autoAtk;
     STORAGE.setBool(STORAGE_KEYS.autoAtk, U.autoAtk);
-    banner(U.autoAtk ? '已开启近身自动攻击' : '已关闭自动攻击', 1.3, false);
+    banner(U.autoAtk ? '已开启近战自动攻击' : '已关闭自动攻击', 1.3, false);
   }, null, { flashId: 'auto', pad: 4 });
+
+  // 潜行切换按钮（紧邻自动按钮左侧）
+  const stW = compact ? 56 : 64;
+  const stX = autoX - stW - 6;
+  drawGothicPanel(ctx, stX, autoY, stW, autoH, {
+    border: U.stealthToggle ? '#7de0c8' : '#4a3a26',
+    glow: U.stealthToggle,
+    noRivets: true,
+  });
+  textC(ctx, U.stealthToggle ? '潜行:开' : '潜行:关', stX + stW * 0.5, autoY + autoH * 0.5, compact ? 9.5 : 10.5, U.stealthToggle ? '#8ff2dc' : '#8f826c', 'center', '700');
+  addHit(stX, autoY, stW, autoH, () => {
+    U.stealthToggle = !U.stealthToggle;
+    banner(U.stealthToggle ? '进入潜行（视觉减半/无声）' : '退出潜行', 1.1, false);
+  }, null, { pad: 4 });
+
+  // 火把按钮（潜行按钮左侧）
+  const tcW = compact ? 48 : 54;
+  const tcX = stX - tcW - 6;
+  drawGothicPanel(ctx, tcX, autoY, tcW, autoH, {
+    border: (h.torchT || 0) > 0 ? '#ffb860' : '#4a3a26',
+    glow: (h.torchT || 0) > 0,
+    noRivets: true,
+  });
+  textC(ctx, (h.torchT || 0) > 0 ? ('火 ' + Math.ceil(h.torchT) + 's') : '火把', tcX + tcW * 0.5, autoY + autoH * 0.5, compact ? 9.5 : 10.5, '#ffb860', 'center', '700');
+  addHit(tcX, autoY, tcW, autoH, () => { useTorch(); }, null, { pad: 4 });
 }

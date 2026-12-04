@@ -1,5 +1,7 @@
 import { clamp } from '../core/util.js';
 import { RARITY, SLOT_NAME, SHRINE_TYPES } from '../data/items.js';
+import { CONTAINERS, CAMP_STATIONS } from '../data/camp.js';
+import { hasRiftKey } from '../gameplay/raid.js';
 import { G } from '../gameplay/state.js';
 import { fogExpAt } from '../gameplay/fog.js';
 import { pickupGroundLoot, itemDisplayName, itemSummary } from '../gameplay/inventory.js';
@@ -11,9 +13,10 @@ import {
 export function drawWorldOverlays(ctx) {
   if (G.phase === 'crumble' || G.phase === 'rise') {
     const bio = G.B && G.B.bio ? G.B.bio.name : '灰烬岛';
+    const camp = !!(G.B && G.B.kind === 'camp');
     drawGothicPanel(ctx, U.W * 0.5 - 160, U.H * 0.5 - 32, 320, 64, { border: '#a87d36' });
-    textC(ctx, '第 ' + (G.level + 1) + ' 层 · ' + bio, U.W * 0.5, U.H * 0.5 - 6, 17, '#f5d284', 'center', '700');
-    textC(ctx, '重铸地脉与迷雾之中...', U.W * 0.5, U.H * 0.5 + 16, 12, '#aa9b82', 'center');
+    textC(ctx, camp ? '灰烬营地' : '第 ' + (G.level + 1) + ' 层 · ' + bio, U.W * 0.5, U.H * 0.5 - 6, 17, '#f5d284', 'center', '700');
+    textC(ctx, camp ? '回到火光旁边...' : '重铸地脉与迷雾之中...', U.W * 0.5, U.H * 0.5 + 16, 12, '#aa9b82', 'center');
     return;
   }
   if (G.phase !== 'play') return;
@@ -23,6 +26,15 @@ export function drawWorldOverlays(ctx) {
     if (p && p.on) {
       drawWorldTag(ctx, p.x, p.y, '灰烬铁砧 [E]', '#ffae47', 'rgba(20,14,10,0.82)');
     }
+  }
+
+  // 基地里的功能点：仓库、悬赏板、升级台
+  for (const s of G.stations) {
+    if (!s || !s.alive || fogExpAt(s.x, s.z) <= 0.14) continue;
+    const p = proj(s.x, s.y + 2.2, s.z);
+    if (!p || !p.on) continue;
+    const def = CAMP_STATIONS[s.kind];
+    drawWorldTag(ctx, p.x, p.y, def.name + ' [E]', def.color, 'rgba(10,14,22,0.85)');
   }
 
   if (G.shrines) {
@@ -37,10 +49,51 @@ export function drawWorldOverlays(ctx) {
     }
   }
 
+  const inRaid = G.scene === 'raid';
   if (G.portal) {
     const p = proj(G.portal.x, G.portal.y + 1.9, G.portal.z);
     if (p && p.on) {
-      drawWorldTag(ctx, p.x, p.y, '裂隙传送门 [E]', '#6ee7ff', 'rgba(10,20,28,0.88)');
+      const label = inRaid ? (G.portal.deep ? '裂隙之门 · 撤离 / 深入 [E]' : '裂隙之门 · 撤离 [E]') : '出发门 · 进入裂隙 [E]';
+      drawWorldTag(ctx, p.x, p.y, label, G.portal.deep ? '#8ff2dc' : '#6ee7ff', 'rgba(10,20,28,0.88)');
+    }
+  }
+  if (inRaid) {
+    for (const e of G.exits) {
+      if (!e || fogExpAt(e.x, e.z) <= 0.14) continue;
+      const p = proj(e.x, e.y + 1.9, e.z);
+      if (!p || !p.on) continue;
+      const tag = e.kind === 'boss' ? '首领裂隙 · 撤离 / 深入 [E]' : (G.extracting > 0 ? '撤离中' : (hasRiftKey(G.hero) ? '野外裂隙 · 撤离 [E]' : '野外裂隙 · 需要裂隙钥匙 [E]'));
+      drawWorldTag(ctx, p.x, p.y, tag, '#8ff2c0', 'rgba(8,22,18,0.88)');
+    }
+    const hero = G.hero;
+    if (hero) {
+      for (const c of G.containers) {
+        if (c.opened || Math.hypot(c.x - hero.x, c.z - hero.z) > 9) continue;
+        const p = proj(c.x, c.y + 0.9, c.z);
+        if (!p || !p.on) continue;
+        const def = CONTAINERS[c.kind] || CONTAINERS.crate;
+        drawWorldTag(ctx, p.x, p.y, (c.customName || def.name) + ' [E]', c.kind === 'safe' ? '#ff7a48' : '#e6c07a', 'rgba(18,14,10,0.85)');
+      }
+      for (const cp of (G.corpses || [])) {
+        if (!cp || cp.looted || Math.hypot(cp.x - hero.x, cp.z - hero.z) > 9) continue;
+        const p = proj(cp.x, cp.y + 0.85, cp.z);
+        if (!p || !p.on) continue;
+        drawWorldTag(ctx, p.x, p.y, '搜刮 ' + cp.name + ' [E]', '#f0cf88', 'rgba(18,14,10,0.85)');
+      }
+      // 通用读条进度条（开箱、搜尸、喝药、破解保险箱）
+      if (G.channel) {
+        const ch = G.channel;
+        const hp = proj(hero.x, hero.y + 2.0, hero.z);
+        if (hp && hp.on) {
+          const bw = 120, bh = 8, rx = hp.x - bw * 0.5, ry = hp.y - 16;
+          const u = clamp(ch.t / Math.max(0.1, ch.dur), 0, 1);
+          ctx.fillStyle = 'rgba(8,6,10,0.88)';
+          ctx.fillRect(rx - 1, ry - 1, bw + 2, bh + 2);
+          ctx.fillStyle = ch.kind === 'safe' ? '#ff7a48' : (ch.kind === 'potion' ? '#7ef28e' : '#f2c85b');
+          ctx.fillRect(rx, ry, bw * u, bh);
+          textC(ctx, ch.label + ' ' + Math.max(0, ch.dur - ch.t).toFixed(1) + 's', hp.x, ry - 8, 10.5, '#f5e2b8', 'center', '700');
+        }
+      }
     }
   }
 
@@ -72,6 +125,13 @@ export function drawWorldOverlays(ctx) {
       if (!p || !p.on) continue;
       const w = hb.elite ? 46 : 32;
       const r = clamp(hb.f, 0, 1);
+      // 感知标记：警觉黄/橙问号、战斗红叹号
+      if (hb.aiState === 'alert') {
+        const qCol = (hb.alert || 0) >= 50 ? '#ff9638' : '#ffe052';
+        textC(ctx, '?', p.x, p.y - (hb.name ? 22 : 12), 14, qCol, 'center', '700');
+      } else if (hb.aiState === 'combat') {
+        textC(ctx, '!', p.x, p.y - (hb.name ? 22 : 12), 14, '#ff4d42', 'center', '700');
+      }
       if (hb.name) {
         textC(ctx, hb.name, p.x, p.y - 9, 10.5, hb.elite ? '#ffd666' : '#e0cfb0', 'center', '700');
       }
@@ -101,7 +161,8 @@ export function drawWorldOverlays(ctx) {
 }
 
 export function drawHoverTooltip(ctx) {
-  if (!U.inside || U._isTouch) return;
+  // 右键菜单开着时不画悬停提示：菜单自己有说明栏，两个框叠在一起会挡住东西
+  if (!U.inside || U._isTouch || U.itemMenu) return;
   let tip = null;
   for (let i = U._hits.length - 1; i >= 0; i--) {
     const h = U._hits[i];
@@ -130,7 +191,7 @@ export function drawHoverTooltip(ctx) {
       lines.push('--- 当前穿戴 ---');
       lines.push(itemDisplayName(eq) + ': ' + itemSummary(eq));
     }
-    if (tip.bagIdx !== undefined) lines.push('左键查看详情 · 右键分解确认');
+    if (tip.bagIdx !== undefined) lines.push('左键查看详情 · 右键操作菜单');
   } else if (tip.body) {
     lines = String(tip.body).split('\n');
   }

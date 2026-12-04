@@ -3,20 +3,22 @@ import { BUS } from '../core/bus.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { CAM } from '../render/camera.js';
 import { AU } from '../audio/synth.js';
-import { G } from '../gameplay/state.js';
+import { G, CAMP } from '../gameplay/state.js';
 import { pickMonsterAt } from '../gameplay/combat.js';
-import { triggerHeroAttack, triggerHeroDodge, useHealthPotion } from '../gameplay/skills.js';
+import { triggerHeroDodge, useHealthPotion, useTorch, useHotbarSlot } from '../gameplay/skills.js';
 import {
   chooseSkillCard, replaceSkillSlot, cancelReplaceSkill,
   selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
 } from '../gameplay/skill-tree.js';
-import { restartAfterDefeat } from '../gameplay/floor.js';
+import { departRaid, returnToCamp, setStartFloor } from '../gameplay/camp.js';
+import { beginExtract, useRiftDeep } from '../gameplay/raid.js';
 import {
   U, JOY_DEAD_R, mapClient, safeInsets, joyMaxR, triggerBtnFlash,
   proj, screenToWorld, getAimWorld, getMoveInput, dropTouches,
   castSlotWithFeedback, tryInteract,
 } from './context.js';
 import { findHitAt } from './primitives.js';
+import { openCampTab } from './camp.js';
 
 export function handlePrimaryWorldDown(gx, gy, shiftHeld) {
   const aim = screenToWorld(gx, gy, G.hero ? G.hero.y : 0.4);
@@ -28,7 +30,7 @@ export function handlePrimaryWorldDown(gx, gy, shiftHeld) {
       G.hero.moveTarget = null;
     }
     U.lmbDown = true;
-    triggerHeroAttack(aim.x, aim.z);
+    // 不在按下瞬间立刻挥砍：由 updateHero 判定短按轻击 vs 长按 >=0.22s 直接蓄力重击
   } else if (picked && G.hero) {
     G.hero.lmbMode = 'attack';
     G.hero.targetMon = picked;
@@ -76,7 +78,7 @@ export function initInput(resizeFn) {
       return;
     }
 
-    if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || G.phase !== 'play') {
+    if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.phase !== 'play') {
       return;
     }
 
@@ -115,7 +117,7 @@ export function initInput(resizeFn) {
         h.fn(0);
         continue;
       }
-      if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || G.paused || G.phase !== 'play') {
+      if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.paused || G.phase !== 'play') {
         continue;
       }
       if (U._joy.id === null) {
@@ -213,7 +215,8 @@ export function initInput(resizeFn) {
   window.addEventListener('touchcancel', endTouch, { passive: true });
 
   window.addEventListener('wheel', (e) => {
-    if (U.invOpen || U.forgeOpen || U.worldMapOpen || (G.hero && G.hero.skillChoice)) return;
+    if (U.campTab === 'stash') { U.campScroll += Math.sign(e.deltaY); return; }
+    if (U.invOpen || U.forgeOpen || U.worldMapOpen || U.riftSel || (G.hero && G.hero.skillChoice)) return;
     CAM.targetZoom = clamp((CAM.targetZoom || 1.52) - Math.sign(e.deltaY) * 0.14, 0.95, 2.35);
   }, { passive: true });
 
@@ -244,7 +247,41 @@ export function initInput(resizeFn) {
       return;
     }
 
+    // 右键菜单开着：Esc 关菜单，其它的键先不响应
+    if (U.itemMenu) {
+      if (e.code === 'Escape') U.itemMenu = null;
+      return;
+    }
+
+    // 一局结束：回基地
+    if (G.phase === 'over') {
+      if (e.code === 'KeyR' || e.code === 'Space' || e.code === 'Enter') returnToCamp();
+      return;
+    }
+
+    // 站在裂隙旁的选择：撤离还是深入（营地里是出发）
+    if (U.riftSel) {
+      const t = U.riftSel;
+      // 出发面板里：左右方向键换起始层
+      if (G.scene === 'camp' && (e.code === 'ArrowLeft' || e.code === 'BracketLeft')) { setStartFloor(CAMP.startFloor - 1); return; }
+      if (G.scene === 'camp' && (e.code === 'ArrowRight' || e.code === 'BracketRight')) { setStartFloor(CAMP.startFloor + 1); return; }
+      if (e.code === 'Digit1' || e.code === 'Numpad1') {
+        U.riftSel = null;
+        if (G.scene === 'camp') departRaid();
+        else beginExtract(t);
+        return;
+      }
+      if (e.code === 'Digit2' || e.code === 'Numpad2') {
+        U.riftSel = null;
+        useRiftDeep(t);
+        return;
+      }
+      if (e.code === 'Escape' || e.code === 'KeyE') { U.riftSel = null; return; }
+      return;
+    }
+
     if (e.code === 'Escape') {
+      if (U.campTab) { U.campTab = null; return; }
       if (U.worldMapOpen) { U.worldMapOpen = false; return; }
       if (U.forgeOpen) { U.forgeOpen = false; return; }
       if (U.invOpen) {
@@ -254,12 +291,21 @@ export function initInput(resizeFn) {
       }
     }
 
+    // 背包键：局内开背包，营地里开仓库
     if (e.code === 'KeyI' || e.code === 'KeyB' || e.code === 'Tab') {
       e.preventDefault();
-      U.invOpen = !U.invOpen;
-      if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
-      else U.invConfirm = null;
+      if (G.scene === 'camp') openCampTab('stash');
+      else {
+        U.invOpen = !U.invOpen;
+        if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
+        else U.invConfirm = null;
+      }
       return;
+    }
+    if (G.scene === 'camp' && G.phase === 'play') {
+      if (e.code === 'KeyG') { U.riftSel = { kind: 'portal' }; return; }
+      if (e.code === 'KeyU') { openCampTab('upgrade'); return; }
+      if (e.code === 'KeyJ') { openCampTab('bounty'); return; }
     }
     if (e.code === 'KeyN') {
       U.worldMapOpen = !U.worldMapOpen;
@@ -275,11 +321,6 @@ export function initInput(resizeFn) {
       return;
     }
 
-    if (G.phase === 'defeat' && (e.code === 'KeyR' || e.code === 'Space' || e.code === 'Enter')) {
-      restartAfterDefeat();
-      return;
-    }
-
     if (G.phase !== 'play' || !G.hero || G.hero.dead) return;
 
     if (e.code === 'Digit1') castSlotWithFeedback(0);
@@ -292,6 +333,10 @@ export function initInput(resizeFn) {
       triggerHeroDodge(mv[0] || (aim.x - G.hero.x), mv[1] || (aim.z - G.hero.z));
     } else if (e.code === 'KeyR' || e.code === 'Digit4') {
       useHealthPotion();
+    } else if (e.code === 'KeyT') {
+      useTorch();
+    } else if (e.code === 'KeyG' && G.scene === 'raid') {
+      useHotbarSlot(2);
     } else if (e.code === 'KeyE') {
       tryInteract();
     }

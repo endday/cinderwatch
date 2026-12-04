@@ -4,6 +4,7 @@ import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { BIOMES } from '../data/biomes.js';
 import { MON, BIOME_PACKS, AFFIX_KEYS } from '../data/monsters.js';
 import { SHRINE_TYPES } from '../data/items.js';
+import { CAMP_STATIONS } from '../data/camp.js';
 import { BH, CHUNK, NCH, ROAD_HALF } from '../world/constants.js';
 import { buildBoard, ensureChunksAround, setBoardCasting, disposeBoard } from '../world/terrain.js';
 import { R } from '../render/post.js';
@@ -13,8 +14,7 @@ import { setBiomeLook, updateBiomeLook } from '../render/biome-look.js';
 import { G } from './state.js';
 import { resetFog, revealFogDisc, updateFog, fogExpAt } from './fog.js';
 import { surfaceY, isWalkable, resolveMove } from './physics.js';
-import { spawnLoot } from './loot.js';
-import { rollItem, recalcHeroStats } from './inventory.js';
+import { recalcHeroStats } from './inventory.js';
 import { createHero } from './hero.js';
 import { spawnArpgMonster, removeArpgMonster, rigMonster } from './combat.js';
 
@@ -89,6 +89,12 @@ export function activateChunkEntities(B, ci, cj) {
         elite: mem.elite,
         affixes: mem.affixes,
         packId: pack.id,
+        role: mem.role,
+        patrol: mem.patrol,
+        yaw: mem.yaw,
+        zone: mem.zone,
+        homeX: mem.x,
+        homeZ: mem.z,
         countsForFloor: true,
       });
       if (mem.hpRatio !== undefined && mem.hpRatio < 1) {
@@ -133,28 +139,33 @@ export function hibernateChunkEntities(B, ci, cj) {
   }
 }
 
-export function populateFloor(B, keepHeroProgress) {
+// 清掉上一张地图留下的所有实体。
+function clearEntities() {
   G.mons.length = 0;
   G.proj.length = 0;
   G.loot.length = 0;
   G.orbs.length = 0;
   G.shrines.length = 0;
   G.chests.length = 0;
+  G.corpses.length = 0;
   G.meteors.length = 0;
   G.hazards.length = 0;
   G.floaters.length = 0;
   G.portal = null;
   G.forge = null;
+  G.channel = null;
+  G.exits.length = 0;
+  G.containers.length = 0;
+  G.stations.length = 0;
   G.floorTotal = 0;
   G.floorSlain = 0;
   G.bossSpawned = false;
   G.bossAlive = false;
   G.bossDown = false;
-  B.chunkStates = new Map();
+}
 
-  resetFog();
-
-  const hx = B.gate.x, hz = B.gate.z + 2.8;
+// 把英雄放在门前：没有英雄或不保留进度时新建一个，否则原地重置。
+function placeHeroAt(B, hx, hz, keepHeroProgress) {
   ensureChunksAround(B, hx, hz, 1);
   const hy = surfaceY(B, hx, hz);
 
@@ -170,6 +181,110 @@ export function populateFloor(B, keepHeroProgress) {
     G.hero.mana = G.hero.maxMana;
     G.hero.potions = Math.max(G.hero.potions, 3);
     recalcHeroStats(G.hero, true);
+  }
+}
+
+// 基地：没有怪、圣坛、宝箱和容器。铁砧、三个功能点和出发门是场景里的实体，走近按 E。
+export function populateCamp(B) {
+  clearEntities();
+  B.chunkStates = new Map();
+  resetFog();
+
+  const hx = B.gate.x, hz = B.gate.z + 2.8;
+  placeHeroAt(B, hx, hz, false);
+
+  for (const poi of B.pois) {
+    if (poi.type === 'keep') continue;
+    ensureChunksAround(B, poi.x, poi.z, 0);
+    if (poi.type === 'campForge') {
+      const fy = surfaceY(B, poi.x, poi.z);
+      G.forge = { x: poi.x, y: fy, z: poi.z, ry: poi.ang, alive: true, lI: 36, lx: poi.x, ly: fy + 1.0, lz: poi.z, lCol: 0xff8c38, lseed: 3.1 };
+      continue;
+    }
+    const def = CAMP_STATIONS[poi.type];
+    if (!def) continue;
+    const [sx, sz] = findSpawnSpot(B, poi.ux, poi.uz, 1.2);
+    const sy = surfaceY(B, sx, sz);
+    G.stations.push({ kind: poi.type, x: sx, y: sy, z: sz, alive: true, lI: def.lI, lCol: def.hex, lx: sx, ly: sy + 1.8, lz: sz, lseed: rnd() * 9 });
+  }
+
+  // 出发门：门楼的门洞正前方。不走 openRiftPortal，它会随机找点。
+  const pz = B.gate.z - 2.2, py = surfaceY(B, B.gate.x, pz);
+  G.portal = { x: B.gate.x, y: py, z: pz, age: 0, alive: true, lI: 70, lCol: 0x9070ff, lx: B.gate.x, ly: py + 1.4, lz: pz, lseed: 4.2, deep: false };
+
+  updateFog(hx, hz);
+  // 整个基地显形：火点、世界标签、小地图地标和点光都是按探索值显示的
+  revealFogDisc(0, 0, B.campR + 12, false, true);
+
+  G.phase = 'play';
+  G.phaseT = 0;
+  // 营地和局内规则在监听这个事件
+  BUS.emit('floor:ready', B);
+}
+
+export function populateFloor(B, keepHeroProgress) {
+  clearEntities();
+  B.chunkStates = new Map();
+
+  resetFog();
+
+  // 固定搜打撤图：按随机降落点（或引导局降落点）出生；兼容旧随机图从堡垒门前出生
+  const drop = (B.lay && B.lay.drop) || { x: B.gate.x, z: B.gate.z + 2.8 };
+  const [hx, hz] = findSpawnSpot(B, drop.x, drop.z, 2.0);
+  placeHeroAt(B, hx, hz, keepHeroProgress);
+
+  if (B.kind === 'raid_fixed' && B.mapDef) {
+    // V1.3：固定地图按布防表放置全部 41 只怪（引导局仅放 2 组拾荒者），不放随机圣坛和野外铁砧
+    const allSpawns = B.mapDef.spawns || [];
+    const spawnList = (B.lay && B.lay.tutorial)
+      ? [
+          { role: 'scavenger', types: ['rat', 'rat'], x: -24, z: 86 },
+          { role: 'scavenger', types: ['rat', 'ghoul'], x: -12, z: 90 },
+        ]
+      : allSpawns;
+
+    let nextPackId = 1;
+    for (const sp of spawnList) {
+      const pid = nextPackId++;
+      const members = [];
+      for (let k = 0; k < sp.types.length; k++) {
+        const ty = sp.types[k];
+        const isElite = sp.role === 'elite';
+        const affixes = [];
+        if (isElite) {
+          affixes.push(AFFIX_KEYS[Math.floor(rnd() * AFFIX_KEYS.length)]);
+        }
+        const ox = k === 0 ? 0 : rr(-2.2, 2.2), oz = k === 0 ? 0 : rr(-2.2, 2.2);
+        const mx = clamp(sp.x + ox, -BH + 4, BH - 4);
+        const mz = clamp(sp.z + oz, -BH + 4, BH - 4);
+        members.push({
+          type: ty,
+          x: mx, z: mz,
+          role: sp.role,
+          patrol: sp.patrol || null,
+          yaw: sp.yaw !== undefined ? sp.yaw : rnd() * TAU,
+          zone: sp.zone || (B.zoneAt ? B.zoneAt(mx, mz) : 'green'),
+          elite: isElite,
+          affixes,
+          alive: true,
+          hpRatio: 1,
+          inst: null,
+        });
+        G.floorTotal++;
+      }
+      if (sp.role === 'boss') G.bossSpawned = true;
+      chunkSpecAt(B, sp.x, sp.z).packs.push({ id: pid, active: false, members });
+    }
+
+    for (const ch of B.activeChunks.values()) {
+      activateChunkEntities(B, ch.ci, ch.cj);
+    }
+
+    updateFog(hx, hz);
+    G.phase = 'play';
+    G.phaseT = 0;
+    BUS.emit('floor:ready', B);
+    return;
   }
 
   const [fx, fz] = findSpawnSpot(B, hx - 3.2, hz + 2.2, 2.2);
@@ -187,7 +302,7 @@ export function populateFloor(B, keepHeroProgress) {
   }
   const roadList = (B.roads || []).slice().sort(() => rnd() - 0.5);
   for (const rd of roadList) {
-    if (packSpots.length >= 18) break;
+    if (packSpots.length >= 26) break;
     const pts = rd.pts;
     if (!pts || pts.length < 10) continue;
     const mi = clamp(Math.floor(pts.length * rr(0.35, 0.65)), 3, pts.length - 4);
@@ -270,7 +385,7 @@ export function populateFloor(B, keepHeroProgress) {
       break;
     }
   }
-  for (let t = 0; t < 240 && shrineIdx < 6; t++) {
+  for (let t = 0; t < 360 && shrineIdx < 8; t++) {
     const sx = rr(-BH + 12, BH - 12), sz = rr(-BH + 12, BH - 12);
     const minSep = t < 160 ? 24 : 16;
     const roadMin = t < 160 ? 2.0 : 1.2;
@@ -295,7 +410,7 @@ export function populateFloor(B, keepHeroProgress) {
     }
   }
   const rBranches = B.roads || [];
-  for (let t = 0; t < 260 && chestCnt < 16; t++) {
+  for (let t = 0; t < 380 && chestCnt < 24; t++) {
     let cx, cz;
     if (t < 120 && rBranches.length > 0) {
       const rd = rBranches[Math.floor(rnd() * rBranches.length)];
@@ -322,11 +437,6 @@ export function populateFloor(B, keepHeroProgress) {
     activateChunkEntities(B, ch.ci, ch.cj);
   }
 
-  if (G.level === 0 && !keepHeroProgress) {
-    const [wx, wz] = findSpawnSpot(B, hx, hz + 4.8, 1.8);
-    spawnLoot(wx, surfaceY(B, wx, wz), wz, rollItem(0, 'magic', 'weapon'));
-  }
-
   updateFog(hx, hz);
   G.phase = 'play';
   G.phaseT = 0;
@@ -334,7 +444,8 @@ export function populateFloor(B, keepHeroProgress) {
     G.best = G.level + 1;
     STORAGE.setNumber(STORAGE_KEYS.best, G.best);
   }
-  BUS.emit('ui:banner', { title: '第 ' + (G.level + 1) + ' 层 · ' + B.bio.name, dur: 2.8, danger: false });
+  // 营地和局内规则在监听这个事件：开撤离门、放撤离点和容器、套上带入的装备
+  BUS.emit('floor:ready', B);
 }
 
 export function spawnFloorBoss() {
@@ -377,7 +488,8 @@ export function spawnFloorBoss() {
   }
 }
 
-export function openRiftPortal(px0, pz0) {
+// quiet：开局就有的撤离门不播音效。
+export function openRiftPortal(px0, pz0, quiet = false) {
   const B = G.B, h = G.hero;
   const ax = px0 !== undefined ? px0 : (h ? h.x : B.gate.x);
   const az = pz0 !== undefined ? pz0 : (h ? h.z + 3 : B.gate.z);
@@ -386,11 +498,13 @@ export function openRiftPortal(px0, pz0) {
   G.portal = {
     x: px, y: py, z: pz, age: 0,
     alive: true, lI: 70, lCol: 0x9070ff, lx: px, ly: py + 1.4, lz: pz, lseed: 4.2,
+    deep: false,
   };
   revealFogDisc(px, pz, 5.5, false, true);
-  BUS.emit('sfx', { name: 'horn', x: px, z: pz, gain: 0.95 });
-  lightFlash(px, py + 1.6, pz, 0x9f7aff, 550, 0.9, 26);
-  BUS.emit('ui:banner', { title: '裂隙传送门已开启 · 按 E 进入第 ' + (G.level + 2) + ' 层', dur: 3.8, danger: false });
+  if (!quiet) {
+    BUS.emit('sfx', { name: 'horn', x: px, z: pz, gain: 0.95 });
+    lightFlash(px, py + 1.6, pz, 0x9f7aff, 550, 0.9, 26);
+  }
 }
 
 export function enterRiftPortal() {
@@ -403,8 +517,11 @@ export function enterRiftPortal() {
 export function updatePortalAndObjective(dt) {
   if (G.phase !== 'play') return;
 
-  if (!G.bossSpawned && (G.floorSlain >= Math.max(1, Math.floor(G.floorTotal * 0.55)) || G.floorSlain >= 35)) {
-    spawnFloorBoss();
+  // V1.3：固定搜打撤图取消"清剿 55% 刷首领"，首领已固定驻守深区竞技场
+  if (G.B && G.B.kind !== 'raid_fixed') {
+    if (!G.bossSpawned && (G.floorSlain >= Math.max(1, Math.floor(G.floorTotal * 0.55)) || G.floorSlain >= 35)) {
+      spawnFloorBoss();
+    }
   }
 
   if (G.portal) {
@@ -454,15 +571,6 @@ export function setPhase(p) {
   if (p === 'rise') startRise();
 }
 
-export function restartAfterDefeat() {
-  G.advance = false;
-  G.level = 0;
-  G.run++;
-  G.hero = null;
-  BUS.emit('ui:closeModals');
-  setPhase('crumble');
-}
-
 export function startCrumble() {
   const B = G.B;
   for (const m of G.mons) {
@@ -489,7 +597,16 @@ export function startCrumble() {
 
 export function startRise() {
   if (G.B) { clearDebris(); disposeBoard(G.B); }
-  const B = G.B = buildBoard(G.boardSeed++, G.boardIndex++, makeBoardHooks());
+  // nextBoard 指定了种子和类型就用它（回基地时地图不变），否则开一张新的随机地图
+  const pick = G.nextBoard || {};
+  G.nextBoard = null;
+  const B = G.B = buildBoard(
+    pick.seed != null ? pick.seed : G.boardSeed++,
+    pick.index != null ? pick.index : G.boardIndex++,
+    makeBoardHooks(),
+    pick.kind || 'raid_fixed',
+    pick.mapOpts || null
+  );
   R.scene.add(B.group);
   activateBoard(B, false);
   setBoardCasting(B, true);
@@ -501,7 +618,7 @@ export function startRise() {
     p.mesh.visible = false;
   }
   BUS.emit('sfx', { name: 'rise', x: 0, z: 0, gain: 1.1 });
-  BUS.emit('ui:banner', { title: B.bio.name, dur: 3.0, danger: false });
+  BUS.emit('ui:banner', { title: B.kind === 'camp' ? '灰烬营地' : B.bio.name, dur: 3.0, danger: false });
 }
 
 export function updatePhase(dt) {
@@ -529,7 +646,10 @@ export function updatePhase(dt) {
   }
   if (G.phase === 'play' && B.pois) {
     for (const poi of B.pois) {
-      if (!poi.discovered && fogExpAt(poi.x, poi.z) > 0.20) poi.discovered = true;
+      if (!poi.discovered && fogExpAt(poi.x, poi.z) > 0.20) {
+        poi.discovered = true;
+        if (G.scene === 'raid' && G.raidLog) G.raidLog.pois = (G.raidLog.pois || 0) + 1;
+      }
     }
   }
 
@@ -586,7 +706,8 @@ export function updatePhase(dt) {
     }
     if (B.lit && t > B.igniteAt + 0.45) {
       setBoardCasting(B, false);
-      populateFloor(B, !!G.hero);
+      if (B.kind === 'camp') populateCamp(B);
+      else populateFloor(B, !!G.hero);
     }
   }
 }

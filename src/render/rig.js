@@ -171,6 +171,13 @@ export function initKits() {
   const E = KIT.item = {};
   E.sword = new PartBatch(S => { S.box(0.035, 0.13, 0.035, 0, 0, 0, COL.woodD, {}); S.box(0.17, 0.03, 0.05, 0, 0.075, 0, iron, { l: L_METAL }); S.box(0.055, 0.5, 0.018, 0, 0.34, 0, rust, { l: L_METAL, rough: 0.5 }); S.cone(0.03, 0.08, 0, 0.63, 0, rust, { n: 4, l: L_METAL, rough: 0.5, rz: 0.012 }); }, 100, { rad: 0.05, shadow: false });
   E.blade = new PartBatch(S => { S.box(0.04, 0.13, 0.04, 0, 0, 0, COL.leather, {}); S.box(0.2, 0.035, 0.055, 0, 0.075, 0, COL.brass, { l: L_METAL, rough: 0.4 }); S.box(0.06, 0.52, 0.02, 0, 0.35, 0, mulC(COL.steel, 1.15), { l: L_METAL, rough: 0.3 }); S.cone(0.032, 0.09, 0, 0.655, 0, mulC(COL.steel, 1.15), { n: 4, l: L_METAL, rough: 0.3 }); }, 4, { rad: 0.05, shadow: false });
+  E.bow = new PartBatch(S => {
+    const w = COL.wood, wd = COL.woodD;
+    S.seg([0, -0.34, 0.12], [0, -0.14, 0.03], 0.022, 0.028, w, { l: L_WOOD, n: 5 });
+    S.seg([0, -0.14, 0.03], [0, 0.14, 0.03], 0.028, 0.028, wd, { l: L_WOOD, n: 5 });
+    S.seg([0, 0.14, 0.03], [0, 0.34, 0.12], 0.028, 0.022, w, { l: L_WOOD, n: 5 });
+    S.seg([0, -0.34, 0.12], [0, 0.34, 0.12], 0.008, 0.008, COL.bone, { n: 4 });
+  }, 8, { rad: 0.08, shadow: false });
   E.torch = new PartBatch(S => { S.box(0.04, 0.42, 0.04, 0, 0.1, 0, COL.woodD, { l: L_WOOD }); S.cyl(0.06, 0.1, 0, 0.34, 0, mulC(COL.black, 3), { n: 6 }); S.cyl(0.05, 0.03, 0, 0.4, 0, COL.ember, { n: 6, emis: 0.5, jit: 0 }); }, 80, { rad: 0.05, shadow: false });
   E.shieldR = new PartBatch(S => {
     S.cyl(0.27, 0.05, 0, 0, 0, COL.woodD, { n: 8, r: [HPI, 0, 0], l: L_WOOD });

@@ -4,17 +4,19 @@ import { SKILL_KEY_LABELS, calcSalvageGold, calcGambleCost, calcEnhanceCost } fr
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SKILLS, SKILL_IDS } from '../data/skills.js';
 import { RARITY, SLOT_NAME } from '../data/items.js';
-import { G } from '../gameplay/state.js';
+import { G, CAMP } from '../gameplay/state.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { selectOrConfirmSkillCard, selectOrConfirmReplaceSlot, cancelReplaceSkill } from '../gameplay/skill-tree.js';
-import { gambleItem, enhanceEquipped, itemDisplayName, itemSummary, itemStatRows } from '../gameplay/inventory.js';
-import { restartAfterDefeat } from '../gameplay/floor.js';
+import { gambleItem, enhanceEquipped, itemDisplayName, itemSummary, itemStatRows, safeStore, safeTake, salvageValue, salvageItem, BAG_CAP } from '../gameplay/inventory.js';
+import { returnToCamp } from '../gameplay/camp.js';
+import { safeCapOf } from '../data/camp.js';
 import {
-  U, safeInsets, validateInvState, selectInvBag, selectInvEquip, confirmOrArmInvAction,
+  U, safeInsets, validateInvState, selectInvBag, selectInvEquip, confirmOrArmInvAction, openItemMenu, isTouchHud,
 } from './context.js';
 import {
   addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame, drawWrappedText,
 } from './primitives.js';
+import { drawItemActionRow } from './item-menu.js';
 
 export function drawPauseModal(ctx) {
   if (!G.paused || U.invOpen || U.forgeOpen || U.worldMapOpen || (G.hero && G.hero.skillChoice) || G.phase !== 'play') return;
@@ -195,7 +197,7 @@ export function drawForgeModal(ctx) {
   textC(ctx, '随机铸造高阶装备', lx + lw * 0.5, ly + (tight ? 84 : 110), 11.5, '#cbbba0', 'center');
   textC(ctx, '较高概率出产稀有 / 暗金', lx + lw * 0.5, ly + (tight ? 100 : 128), 11, '#e89d41', 'center');
 
-  const gambleCost = calcGambleCost(G.level);
+  const gambleCost = calcGambleCost(G.scene === 'raid' ? G.level : (CAMP.unlockedFloor | 0));
   const canGam = G.gold >= gambleCost;
   const gbh = tight ? 32 : 38;
   const gbx = lx + 16, gby = ly + (tight ? 116 : 154), gbw = lw - 32;
@@ -209,7 +211,7 @@ export function drawForgeModal(ctx) {
     const ok = gambleItem();
     if (ok) {
       const last = G.loot[G.loot.length - 1];
-      const it = last && last.item;
+      const it = ok && ok.slot ? ok : (last && last.item);
       U._gambleMsg = it
         ? { name: '铸出: ' + itemDisplayName(it), col: RARITY[it.rarity] ? RARITY[it.rarity].color : '#ffd260' }
         : { name: '铸造成功！', col: '#ffd260' };
@@ -490,7 +492,8 @@ export function drawInventoryModal(ctx) {
   }
 
   const eqLabelY = ly + 12 + stStep * 4 + (tight ? 5 : 8);
-  textC(ctx, '已穿戴装备 (点选看详情)', x1 + 8, eqLabelY, 11, '#deb466', 'left', '700');
+  const eqHint = isTouchHud() ? '点选看详情' : (tight ? '右键操作' : '点选看详情 · 右键操作');
+  textC(ctx, '已穿戴装备 (' + eqHint + ')', x1 + 8, eqLabelY, 11, '#deb466', 'left', '700');
   const slots = ['weapon', 'shield', 'armor', 'helm'];
   const eqTop = eqLabelY + 11;
   const eqGap = 4;
@@ -510,26 +513,32 @@ export function drawInventoryModal(ctx) {
       const rc = RARITY[it.rarity] ? RARITY[it.rarity].color : '#ddd';
       textC(ctx, itemDisplayName(it), x1 + 12, ry + eqH * 0.34, tight ? 10.5 : 11.5, rc, 'left', '700');
       textC(ctx, (SLOT_NAME[sl] || sl) + ' · 战力 ' + (it.power || 0), x1 + 12, ry + eqH * 0.72, 9.5, '#a89c86', 'left');
-      addHit(x1 + 6, ry, cw1 - 12, eqH, () => selectInvEquip(sl), { item: it, eqSlot: null });
+      // 左键选中看详情，右键弹这件装备能做的事（卸下、放进保险箱）
+      addHit(x1 + 6, ry, cw1 - 12, eqH, (btn) => {
+        selectInvEquip(sl);
+        if (btn === 2) openItemMenu({ where: 'equip', slot: sl });
+      }, { item: it, eqSlot: null }, { slot: sl });
     } else {
       textC(ctx, (SLOT_NAME[sl] || sl) + ' · 空', x1 + 12, ry + eqH * 0.5, 10.5, '#594e40', 'left');
-      addHit(x1 + 6, ry, cw1 - 12, eqH, () => selectInvEquip(sl));
+      addHit(x1 + 6, ry, cw1 - 12, eqH, () => selectInvEquip(sl), null, { slot: sl });
     }
   }
 
   drawGothicPanel(ctx, x2, ly, cw2, lh, { border: '#5c4627', noRivets: true });
-  textC(ctx, '背包 (' + h.bag.length + '/16)', x2 + 10, ly + 14, 11.5, '#e8c67a', 'left', '700');
-  textC(ctx, '点选查看详情', x2 + cw2 - 10, ly + 14, 10, '#9c8d74', 'right');
+  textC(ctx, '背包 (' + h.bag.length + '/' + BAG_CAP + ')', x2 + 10, ly + 14, 11.5, '#e8c67a', 'left', '700');
+  textC(ctx, isTouchHud() ? '点选查看详情' : '右键操作', x2 + cw2 - 10, ly + 14, 10, '#9c8d74', 'right');
 
   const cols = 4;
   const sbh = tight ? 26 : 30;
+  const inRaid = G.scene === 'raid';
+  const safeRow = inRaid ? (tight ? 60 : 80) : 0; // 局内在格子下面多一行保险箱
   const cell = Math.max(32, Math.min(
     Math.floor((cw2 - 16 - (cols - 1) * 4) / cols),
-    Math.floor((lh - 30 - sbh - 14 - (cols - 1) * 4) / 4)
+    Math.floor((lh - 30 - sbh - 14 - (cols - 1) * 4 - safeRow) / 4)
   ));
   const gx = x2 + Math.floor((cw2 - (cols * cell + (cols - 1) * 4)) * 0.5);
   const gy = ly + 26;
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < BAG_CAP; i++) {
     const c = i % cols, r = Math.floor(i / cols);
     const sx = gx + c * (cell + 4);
     const sy = gy + r * (cell + 4);
@@ -548,7 +557,7 @@ export function drawInventoryModal(ctx) {
         ctx.fillRect(sx + 2, sy + 2, cell - 4, cell - 4);
         ctx.globalAlpha = 1;
       }
-      const iconNm = it.slot === 'helm' ? 'helm' : (it.slot === 'weapon' ? 'skSword' : (it.slot === 'shield' ? 'hand' : 'bag'));
+      const iconNm = it.slot === 'junk' ? 'coin' : (it.slot === 'helm' ? 'helm' : (it.slot === 'weapon' ? 'skSword' : (it.slot === 'shield' ? 'hand' : 'bag')));
       drawPxIcon(ctx, iconNm, sx + cell * 0.5, sy + cell * 0.40, cell >= 46 ? 2 : 1);
       const shortSlot = (SLOT_NAME[it.slot] || it.slot || '').slice(0, 2);
       textC(ctx, shortSlot, sx + cell * 0.5, sy + cell - 8, 9, rc, 'center', '700');
@@ -561,13 +570,39 @@ export function drawInventoryModal(ctx) {
       if ((it.enhance || 0) > 0) pxText(ctx, '+' + it.enhance, sx + cell - 3, sy + 3, 0.85, '#ffd666', 'right');
 
       addHit(sx, sy, cell, cell, (btn) => {
-        if (btn === 2) {
-          selectInvBag(i);
-          U.invConfirm = { action: 'salvage', bagIdx: i, uid: it.uid };
-        } else {
-          selectInvBag(i);
-        }
+        selectInvBag(i);
+        // 右键弹操作菜单（穿戴、放进保险箱、分解）
+        if (btn === 2) openItemMenu({ where: 'bag', idx: i, uid: it.uid });
       }, { item: it, eqSlot: it.slot, bagIdx: i });
+    }
+  }
+
+  // 保险箱：阵亡时只有这里面的东西能带回营地
+  if (inRaid && h.safe && h.safe.length) {
+    const cap = h.safe.length;
+    const safeY = gy + 4 * (cell + 4) + 2;
+    textC(ctx, '保险箱 · 阵亡也能带回', x2 + 10, safeY + 7, 9, '#8ff2c0', 'left', '700');
+    const sgx = x2 + Math.floor((cw2 - (cap * cell + (cap - 1) * 4)) * 0.5);
+    for (let i = 0; i < cap; i++) {
+      const sx = sgx + i * (cell + 4), sy = safeY + 14;
+      const it = h.safe[i];
+      const isSel = !!it && !!U.invSel && U.invSel.kind === 'safe' && U.invSel.idx === i;
+      drawSocketFrame(ctx, sx, sy, cell, { active: isSel, border: '#3f8f70' });
+      if (!it) continue;
+      const rc = RARITY[it.rarity] ? RARITY[it.rarity].color : '#ddd';
+      ctx.fillStyle = '#5cf0a0';
+      ctx.globalAlpha = isSel ? 0.22 : 0.10;
+      ctx.fillRect(sx + 2, sy + 2, cell - 4, cell - 4);
+      ctx.globalAlpha = 1;
+      const iconNm = it.slot === 'junk' ? 'coin' : (it.slot === 'helm' ? 'helm' : (it.slot === 'weapon' ? 'skSword' : (it.slot === 'shield' ? 'hand' : 'bag')));
+      drawPxIcon(ctx, iconNm, sx + cell * 0.5, sy + cell * 0.40, cell >= 46 ? 2 : 1);
+      textC(ctx, (SLOT_NAME[it.slot] || it.slot || '').slice(0, 2), sx + cell * 0.5, sy + cell - 8, 9, rc, 'center', '700');
+      addHit(sx, sy, cell, cell, (btn) => {
+        U.invSel = { kind: 'safe', idx: i, uid: it.uid };
+        U.invConfirm = null;
+        BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.45 });
+        if (btn === 2) openItemMenu({ where: 'safe', idx: i, uid: it.uid });
+      }, null, { safe: i });
     }
   }
 
@@ -596,8 +631,11 @@ export function drawInventoryModal(ctx) {
   addHit(sbx, sby, sbw, sbh, () => confirmOrArmInvAction('salvageLow'));
 
   drawGothicPanel(ctx, x3, ly, cw3, lh, { border: '#6e522b', noRivets: true });
-  let selItem = null, selBagIdx = -1, selEqSlot = null;
-  if (U.invSel && U.invSel.kind === 'bag' && h.bag[U.invSel.idx]) {
+  let selItem = null, selBagIdx = -1, selEqSlot = null, selSafeIdx = -1;
+  if (U.invSel && U.invSel.kind === 'safe' && h.safe && h.safe[U.invSel.idx]) {
+    selSafeIdx = U.invSel.idx;
+    selItem = h.safe[selSafeIdx];
+  } else if (U.invSel && U.invSel.kind === 'bag' && h.bag[U.invSel.idx]) {
     selBagIdx = U.invSel.idx;
     selItem = h.bag[selBagIdx];
   } else if (U.invSel && U.invSel.kind === 'equip') {
@@ -619,11 +657,14 @@ export function drawInventoryModal(ctx) {
   textC(ctx, itemDisplayName(selItem), x3 + 12, ly + 17, tight ? 12.5 : 14, rc, 'left', '700');
   textC(ctx, rarDef.name + slotLabel + ' · Lv.' + (selItem.ilvl || 1), x3 + 12, ly + 35, 10.5, '#b8aa92', 'left');
   const pDiff = compareTo ? ((selItem.power || 0) - (compareTo.power || 0)) : 0;
-  const pTxt = '战力 ' + (selItem.power || 0) + (compareTo && pDiff !== 0 ? (pDiff > 0 ? ' (▲+' + pDiff + ')' : ' (▼' + pDiff + ')') : '');
+  const pTxt = (selItem.slot === 'junk' ? '价值 ' + (selItem.value || 0) : '战力 ' + (selItem.power || 0)) + (compareTo && pDiff !== 0 ? (pDiff > 0 ? ' (▲+' + pDiff + ')' : ' (▼' + pDiff + ')') : '');
   textC(ctx, pTxt, x3 + cw3 - 12, ly + 35, 10.5, pDiff > 0 ? '#72f096' : (pDiff < 0 ? '#ff7474' : '#e8cb84'), 'right', '700');
 
   let cyStat = ly + 52;
-  if (selBagIdx >= 0) {
+  if (selSafeIdx >= 0) {
+    textC(ctx, '在保险箱里 · 阵亡也能带回', x3 + 12, cyStat, 10, '#8ff2c0', 'left');
+    cyStat += 16;
+  } else if (selBagIdx >= 0) {
     const cmpLbl = compareTo ? ('对比已穿: ' + itemDisplayName(compareTo)) : '对比已穿: 空槽位 (直接穿戴)';
     textC(ctx, cmpLbl, x3 + 12, cyStat, 10, '#8d806b', 'left');
     cyStat += 16;
@@ -639,7 +680,11 @@ export function drawInventoryModal(ctx) {
   ctx.stroke();
 
   const rows = itemStatRows(selItem, selBagIdx >= 0 ? compareTo : null);
-  const footReserve = selBagIdx >= 0 ? (tight ? 58 : 68) : 34;
+  // 底部要留出按钮的高度：保险箱一件按钮；背包里的东西局内多一行存保险箱；材料只有卖出；
+  // 穿在身上的装备局内是一行按钮，桌面上方还有一句右键提示
+  const footReserve = selSafeIdx >= 0 ? 44
+    : (selBagIdx >= 0 ? (inRaid ? (tight ? 90 : 104) : (tight ? 58 : 68))
+      : (inRaid ? (isTouchHud() ? 44 : 60) : 34));
   const rowStep = tight ? 16 : 18;
   const maxStatY = ly + lh - footReserve - (selItem.legendaryDesc ? (tight ? 34 : 40) : 6);
 
@@ -662,13 +707,26 @@ export function drawInventoryModal(ctx) {
     drawWrappedText(ctx, '★ 特效: ' + selItem.legendaryDesc, x3 + 12, Math.min(maxStatY + 4, cyStat + 4), cw3 - 24, 14, 10.5, '#ff9f4d');
   }
 
+  // 详情区底部那一行按钮的位置：背包、保险箱和已穿戴三个分支共用
+  const bH = tight ? 28 : 32;
+  const bY = ly + lh - bH - 8;
   if (selBagIdx >= 0) {
-    const salvVal = calcSalvageGold(selItem);
+    const salvVal = salvageValue(selItem);
     const armEq = !!(U.invConfirm && U.invConfirm.action === 'equip' && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
     const armSal = !!(U.invConfirm && U.invConfirm.action === 'salvage' && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
 
-    const bH = tight ? 28 : 32;
-    const bY = ly + lh - bH - 8;
+    // 局内：背包里的东西可以放进保险箱
+    if (inRaid) {
+      const sBW = cw3 - 26, sBY = bY - bH - 6;
+      const sHov = isHover(x3 + 10, sBY, sBW, bH);
+      drawGothicPanel(ctx, x3 + 10, sBY, sBW, bH, {
+        border: sHov ? '#8ff2c0' : '#3f8f70',
+        topBg: 'rgba(16, 40, 30, 0.95)',
+        noRivets: true,
+      });
+      textC(ctx, '存入保险箱 · 阵亡也能带回', x3 + 10 + sBW * 0.5, sBY + bH * 0.5, tight ? 11 : 12, '#c8ffe4', 'center', '700');
+      addHit(x3 + 10, sBY, sBW, bH, () => { safeStore(selBagIdx); }, null, { action: 'safe' });
+    }
     if (armEq || armSal) {
       const hintMsg = armEq
         ? (compareTo ? ('将换下: ' + itemDisplayName(compareTo)) : '再次点击确认穿戴此装备')
@@ -678,6 +736,17 @@ export function drawInventoryModal(ctx) {
       addHit(x3 + cw3 - 42, bY - 22, 36, 18, () => { U.invConfirm = null; });
     }
 
+    if (selItem.slot === 'junk') {
+      // 材料：只能卖
+      const jBW = cw3 - 26, jHov = isHover(x3 + 10, bY, jBW, bH);
+      drawGothicPanel(ctx, x3 + 10, bY, jBW, bH, {
+        border: jHov ? '#c96249' : '#63382c',
+        topBg: 'rgba(34, 18, 18, 0.94)',
+        noRivets: true,
+      });
+      textC(ctx, '卖出 +' + salvVal + ' 金', x3 + 10 + jBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#e6a695', 'center', '700');
+      addHit(x3 + 10, bY, jBW, bH, () => salvageItem(selBagIdx), null, { action: 'salvage' });
+    } else {
     const eqBW = Math.floor((cw3 - 26) * 0.56);
     const salBW = cw3 - 26 - eqBW - 6;
     const eqBX = x3 + 10, salBX = eqBX + eqBW + 6;
@@ -709,8 +778,25 @@ export function drawInventoryModal(ctx) {
       salBX + salBW * 0.5, bY + bH * 0.5, tight ? 10.5 : 11, armSal ? '#ffd2cf' : '#e6a695', 'center', '700'
     );
     addHit(salBX, bY, salBW, bH, () => confirmOrArmInvAction('salvage', selBagIdx));
+    }
+  } else if (selSafeIdx >= 0) {
+    // 保险箱里的东西：取回背包
+    const tBW = cw3 - 26, tHov = isHover(x3 + 10, bY, tBW, bH);
+    drawGothicPanel(ctx, x3 + 10, bY, tBW, bH, {
+      border: tHov ? '#8ff2c0' : '#3f8f70',
+      topBg: 'rgba(16, 40, 30, 0.95)',
+      noRivets: true,
+    });
+    textC(ctx, '取回背包', x3 + 10 + tBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#c8ffe4', 'center', '700');
+    addHit(x3 + 10, bY, tBW, bH, () => { safeTake(selSafeIdx); }, null, { action: 'take' });
   } else {
-    textC(ctx, '可前往主城「灰烬铁砧」进行精炼强化', x3 + cw3 * 0.5, ly + lh - 14, 10, '#8f826c', 'center');
+    // 穿在身上的装备：局内能卸下或放进保险箱，和右键装备槽是同一组操作
+    if (inRaid) {
+      drawItemActionRow(ctx, { where: 'equip', slot: selEqSlot }, x3 + 10, bY, cw3 - 20, bH);
+      if (!isTouchHud()) textC(ctx, '也可以右键装备槽', x3 + cw3 * 0.5, bY - 12, 10, '#8f826c', 'center');
+    } else {
+      textC(ctx, '带回营地后可以在灰烬铁砧强化', x3 + cw3 * 0.5, ly + lh - 14, 10, '#8f826c', 'center');
+    }
   }
 }
 
@@ -730,5 +816,5 @@ export function drawDefeatModal(ctx) {
   const hov = isHover(bx, by, bw, bh);
   drawGothicPanel(ctx, bx, by, bw, bh, { border: hov ? '#ffd670' : '#a8692c' });
   textC(ctx, '重燃篝火再战 [R]', bx + bw * 0.5, by + bh * 0.5, 14, '#ffe194', 'center', '700');
-  addHit(bx, by, bw, bh, () => restartAfterDefeat());
+  addHit(bx, by, bw, bh, () => returnToCamp());
 }

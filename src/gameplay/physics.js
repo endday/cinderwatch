@@ -17,6 +17,8 @@ export function surfaceY(B, x, z) {
 export function isWalkable(B, x, z, rad = 0.3) {
   const lim = BH - 2.3 - rad;
   if (Math.abs(x) > lim || Math.abs(z) > lim) return false;
+  // 基地：围墙里才走得进去（保险，真正挡住人的是围墙的碰撞体）
+  if (B.campWalkR && Math.hypot(x, z) > B.campWalkR) return false;
   if (B.cliffAt && B.cliffAt(x, z) > 0.72) return false;
 
   const onRoad = B.dRoadAt(x, z) < ROAD_HALF + 0.5;

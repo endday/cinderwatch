@@ -1,5 +1,5 @@
 import * as THREE from '../core/three.js';
-import { clamp, smooth } from '../core/util.js';
+import { TAU, clamp, smooth } from '../core/util.js';
 import { BH } from '../world/constants.js';
 import { R } from '../render/post.js';
 import { G } from './state.js';
@@ -8,6 +8,9 @@ export const FOG_N = 128;
 export const FOG_CELL = 0.6;
 export const FOG_WIN_SPAN = FOG_N * FOG_CELL;
 export const FOG_WORLD_N = Math.round((2 * BH) / FOG_CELL);
+
+const RAY_N = 240; // 每 1.5° 一条射线，单次重算 < 1ms
+const _rayDists = new Float32Array(RAY_N);
 
 export const FOG = {
   N: FOG_N,
@@ -28,7 +31,52 @@ export const FOG = {
   _lastHeroCellZ: -999999,
   _lastVisR: -1,
   _hadPortal: false,
+  _rayActive: false,
 };
+
+// V1.3 5.5 深区黑暗与火把可见半径计算
+export function computeHeroVisionR(h, B) {
+  if (!h || !B || B.kind === 'camp') return 14.5;
+  const zone = B.zoneAt ? B.zoneAt(h.x, h.z) : 'green';
+  if (zone !== 'red') return 14.5;
+  // 首领竞技场自带祭坛火光
+  if (B.mapDef && B.mapDef.arenaCenter) {
+    const [ax, az] = B.mapDef.arenaCenter;
+    if (Math.hypot(h.x - ax, h.z - az) <= (B.mapDef.arenaLightR || 15)) return 14.5;
+  }
+  // 站在场景火盆/篝火 7 米内算在火光里
+  if (B.flames && B.flames.length) {
+    for (let i = 0; i < B.flames.length; i++) {
+      const f = B.flames[i];
+      if (f && Math.hypot(h.x - f.x, h.z - f.z) <= 7.0) return 14.5;
+    }
+  }
+  // 举火把 13.5 米（高于驻守者受光视觉 12 米），摸黑 6 米
+  return (h.torchT || 0) > 0 ? 13.5 : 6.0;
+}
+
+export function isHeroInDeepDark(h, B) {
+  if (!h || !B || B.kind === 'camp') return false;
+  const zone = B.zoneAt ? B.zoneAt(h.x, h.z) : 'green';
+  if (zone !== 'red') return false;
+  return computeHeroVisionR(h, B) < 10.0;
+}
+
+export function isHeroLit(h, B) {
+  if (!h) return false;
+  if ((h.torchT || 0) > 0) return true;
+  if (B && B.mapDef && B.mapDef.arenaCenter) {
+    const [ax, az] = B.mapDef.arenaCenter;
+    if (Math.hypot(h.x - ax, h.z - az) <= (B.mapDef.arenaLightR || 15)) return true;
+  }
+  if (B && B.flames && B.flames.length) {
+    for (let i = 0; i < B.flames.length; i++) {
+      const f = B.flames[i];
+      if (f && Math.hypot(h.x - f.x, h.z - f.z) <= 7.0) return true;
+    }
+  }
+  return false;
+}
 
 export function resetFog() {
   if (!FOG.tex) {
@@ -58,6 +106,7 @@ export function resetFog() {
   FOG._lastHeroCellZ = -999999;
   FOG._lastVisR = -1;
   FOG._hadPortal = false;
+  FOG._rayActive = false;
   FOG.tex.needsUpdate = true;
   if (R.fogInfo) {
     R.fogTex = FOG.tex;
@@ -65,13 +114,26 @@ export function resetFog() {
   }
 }
 
-export function revealFogDisc(wx0, wz0, rad, setLive = true, setExp = true) {
+function buildOcclusionRays(hx, hz, visionR, B) {
+  if (!B || !B.raycastOccluder || B.kind === 'camp') {
+    FOG._rayActive = false;
+    return;
+  }
+  for (let i = 0; i < RAY_N; i++) {
+    const a = (i / RAY_N) * TAU;
+    _rayDists[i] = B.raycastOccluder(hx, hz, Math.cos(a), Math.sin(a), visionR);
+  }
+  FOG._rayActive = true;
+}
+
+export function revealFogDisc(wx0, wz0, rad, setLive = true, setExp = true, useRays = false) {
   const WN = FOG.worldN, cell = FOG_CELL;
   const cx = (wx0 + BH) / cell;
   const cz = (wz0 + BH) / cell;
   const rc = Math.ceil(rad / cell) + 2;
   const x0 = Math.max(0, Math.floor(cx - rc)), x1 = Math.min(WN - 1, Math.ceil(cx + rc));
   const z0 = Math.max(0, Math.floor(cz - rc)), z1 = Math.min(WN - 1, Math.ceil(cz + rc));
+  const rayCheck = useRays && FOG._rayActive;
   let expChanged = false;
   for (let iz = z0; iz <= z1; iz++) {
     const wz = (iz + 0.5) * cell - BH;
@@ -79,9 +141,30 @@ export function revealFogDisc(wx0, wz0, rad, setLive = true, setExp = true) {
     const inZ = lz >= 0 && lz < FOG_N;
     for (let ix = x0; ix <= x1; ix++) {
       const wx = (ix + 0.5) * cell - BH;
-      const d = Math.hypot(wx - wx0, wz - wz0);
+      const dx = wx - wx0, dz = wz - wz0;
+      const d = Math.hypot(dx, dz);
       if (d > rad) continue;
-      const v = Math.round(smooth(rad, rad * 0.52, d) * 255);
+
+      let vNorm = smooth(rad, rad * 0.52, d);
+      if (rayCheck && d > 0.35) {
+        let ang = Math.atan2(dz, dx);
+        if (ang < 0) ang += TAU;
+        const fi = (ang / TAU) * RAY_N;
+        const i0 = Math.floor(fi) % RAY_N;
+        const i1 = (i0 + 1) % RAY_N;
+        const frac = fi - Math.floor(fi);
+        const maxD = _rayDists[i0] * (1 - frac) + _rayDists[i1] * frac;
+        if (maxD < rad - 0.05) {
+          if (d > maxD + 0.6) continue; // 被障碍物挡住：完全不可见
+          if (d > maxD) {
+            const occFade = 1 - (d - maxD) / 0.6;
+            vNorm = Math.min(vNorm, occFade);
+          }
+        }
+      }
+
+      const v = Math.round(vNorm * 255);
+      if (v <= 0) continue;
       if (setExp) {
         const wIdx = iz * WN + ix;
         const prev = FOG.worldExp[wIdx];
@@ -104,15 +187,13 @@ export function revealFogDisc(wx0, wz0, rad, setLive = true, setExp = true) {
   if (expChanged && !setLive) {
     FOG.version++;
   }
-  if (setExp && !setLive) {
-    // External call (when not inside updateFog's live pass) marks dirty if live window wasn't rebuilt
-  }
   if (FOG.tex && !setLive) FOG.tex.needsUpdate = true;
   return expChanged;
 }
 
-export function updateFog(hx, hz, visionR = 14.5) {
+export function updateFog(hx, hz, visionR = 14.5, board = null) {
   if (!FOG.tex) resetFog();
+  const B = board || G.B;
   const N = FOG_N, WN = FOG.worldN, cell = FOG_CELL;
   const hWx = Math.round((hx + BH) / cell);
   const hWz = Math.round((hz + BH) / cell);
@@ -133,8 +214,9 @@ export function updateFog(hx, hz, visionR = 14.5) {
   FOG.originX = -BH + FOG.winX0 * cell;
   FOG.originZ = -BH + FOG.winZ0 * cell;
 
-  revealFogDisc(hx, hz, visionR, false, true);
-  if (G.portal) revealFogDisc(G.portal.x, G.portal.z, 4.6, false, true);
+  buildOcclusionRays(hx, hz, visionR, B);
+  revealFogDisc(hx, hz, visionR, false, true, true);
+  if (G.portal) revealFogDisc(G.portal.x, G.portal.z, 4.6, false, true, false);
 
   for (let lz = 0; lz < N; lz++) {
     const wRow = (FOG.winZ0 + lz) * WN + FOG.winX0;
@@ -144,7 +226,7 @@ export function updateFog(hx, hz, visionR = 14.5) {
       FOG.data[dOff + 1] = 0;
     }
   }
-  revealFogDisc(hx, hz, visionR, true, false);
+  revealFogDisc(hx, hz, visionR, true, false, true);
   FOG.dirty = false;
   FOG.version++;
   FOG._lastHeroCellX = hWx;

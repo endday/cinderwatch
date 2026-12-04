@@ -1,6 +1,7 @@
-export const BH = 96;
+// 世界半宽 128（256x256），分成 16x16 个区块，按需加载。
+export const BH = 128;
 export const CHUNK = 16;
-export const NCH = 12;
+export const NCH = 16;
 export const CELL = 0.8;
 export const ROAD_HALF = 1.6;
 export const PATH_STEP = 1.2;
@@ -17,4 +18,9 @@ export const POI_META = {
   ruinTower:  { key: 'ruinTower',  name: '残破高塔',   r: 7.2,  flatR: 6.0,  clearR: 8.8 },
   sanctum:    { key: 'sanctum',    name: '远古圣坛',   r: 7.2,  flatR: 6.0,  clearR: 8.8 },
   cave:       { key: 'cave',       name: '幽暗洞窟',   r: 7.0,  flatR: 5.6,  clearR: 8.6 },
+  // 基地里的功能建筑
+  campDepot:  { key: 'campDepot',  name: '仓库',       r: 6.0,  flatR: 5.0,  clearR: 7.5 },
+  campForge:  { key: 'campForge',  name: '灰烬铁砧',   r: 5.5,  flatR: 4.5,  clearR: 7.0 },
+  campBoard:  { key: 'campBoard',  name: '悬赏板',     r: 5.0,  flatR: 4.0,  clearR: 6.5 },
+  campAltar:  { key: 'campAltar',  name: '升级台',     r: 6.0,  flatR: 5.0,  clearR: 7.5 },
 };

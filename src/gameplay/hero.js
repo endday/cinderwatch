@@ -1,72 +1,152 @@
-import { PI, TAU, damp, angDamp, rnd } from '../core/util.js';
+import { PI, TAU, clamp, damp, angDamp, rnd } from '../core/util.js';
 import { BUS } from '../core/bus.js';
-import { FX, fxDust, fxEmbers, fxBolt } from '../render/fx.js';
+import { CONSUMABLES } from '../data/items.js';
+import { FX, fxDust, fxEmbers, fxBolt, fxTimed, addFlame, removeFlame } from '../render/fx.js';
 import { KIT, SPEC, rigHuman } from '../render/rig.js';
 import { G } from './state.js';
 import { surfaceY, resolveMove } from './physics.js';
-import { nextItemUid, recalcHeroStats } from './inventory.js';
+import { nextItemUid, recalcHeroStats, consumeBagItem } from './inventory.js';
 import { activateShrine } from './loot.js';
 import { breakChestsAround, performHeroMeleeHit, hitArpgMonster, findNearestMonster } from './combat.js';
 import { triggerHeroAttack } from './skills.js';
+import { addFloater } from './combat-text.js';
+
+export const CHARGE_ENTER_T = 0.22; // 按住超过 0.22 秒直接进入蓄力，不先出轻击
+export const CHARGE_FULL_T = 0.60;  // 0.60 秒蓄满释放重击或蓄力箭
+export const STAMINA_REGEN_DELAY = 1.3; // 停止消耗 1.3 秒后开始回耐
+export const STAMINA_REGEN_RATE = 18;   // 每秒回复 18 点耐力
+
+// 新号开局和阵亡后的保底装备。
+export function starterGear() {
+  return {
+    weapon: {
+      uid: nextItemUid(), slot: 'weapon', rarity: 'common', ilvl: 1, enhance: 0,
+      baseId: 'blade', wClass: 'sword',
+      mesh: 'blade', wScale: 1.08, heavy: false, reach: 2.1,
+      dmg: 14, armor: 0, hp: 0, mana: 0, manaRegen: 0, crit: 0.08, spd: 0,
+      lifesteal: 0, skillBonus: 0, fireDmg: 0, shockDmg: 0, frostDmg: 0,
+      legendaryPower: null, legendaryDesc: '', tint: [1.05, 1.05, 1.1],
+      name: '守望者铁剑', power: 58,
+    },
+    shield: {
+      uid: nextItemUid(), slot: 'shield', rarity: 'common', ilvl: 1, enhance: 0,
+      baseId: 'shieldH', block: 0.30,
+      mesh: 'shieldH', wScale: 1, heavy: false, reach: 0,
+      dmg: 0, armor: 6, hp: 20, mana: 0, manaRegen: 0, crit: 0, spd: 0,
+      lifesteal: 0, skillBonus: 0, fireDmg: 0, shockDmg: 0, frostDmg: 0,
+      legendaryPower: null, legendaryDesc: '', tint: [1.0, 1.0, 1.0],
+      name: '旧式木鸢盾', power: 26,
+    },
+  };
+}
 
 export function createHero(x, y, z) {
-  const starterWeapon = {
-    uid: nextItemUid(), slot: 'weapon', rarity: 'common', ilvl: 1, enhance: 0,
-    mesh: 'blade', wScale: 1.08, heavy: false, reach: 2.1,
-    dmg: 16, armor: 0, hp: 0, mana: 0, manaRegen: 0, crit: 0.10, spd: 0.04,
-    lifesteal: 0, skillBonus: 0, fireDmg: 0, shockDmg: 0, frostDmg: 0,
-    legendaryPower: null, legendaryDesc: '', tint: [1.05, 1.05, 1.1],
-    name: '守望者铁剑', power: 68,
-  };
-  const starterShield = {
-    uid: nextItemUid(), slot: 'shield', rarity: 'common', ilvl: 1, enhance: 0,
-    mesh: 'shieldH', wScale: 1, heavy: false, reach: 0,
-    dmg: 0, armor: 6, hp: 20, mana: 0, manaRegen: 0, crit: 0, spd: 0,
-    lifesteal: 0, skillBonus: 0, fireDmg: 0, shockDmg: 0, frostDmg: 0,
-    legendaryPower: null, legendaryDesc: '', tint: [1.0, 1.0, 1.0],
-    name: '旧式木鸢盾', power: 26,
-  };
-
+  const st = starterGear();
   const h = {
     isHero: true,
     x, y, z, vx: 0, vz: 0, yaw: 0,
     ph: 0, mv: 0, scale: 1.08, rad: 0.34, mass: 12, top: 1.4,
     hp: 155, maxHp: 155,
+    stamina: 100, maxStamina: 100, staminaDelay: 0, staminaExhausted: false,
     mana: 100, maxMana: 100, manaRegen: 5.5,
-    lvl: 1, xp: 0, xpNext: 45,
-    potions: 3, maxPotions: 4,
-    atk: -1, atkDur: 0.28, combo: 0, comboReset: 0, struck: false, atkBuffer: 0,
+    lvl: 1, xp: 0, xpNext: 100,
+    potions: 3, maxPotions: 5,
+    atk: -1, atkDur: 0.75, atkCharged: false, combo: 1, comboReset: 0, struck: false, atkBuffer: 0,
+    atkHoldT: 0, atkHeldPrev: false, charging: false, chargeReady: false, atkAimX: x, atkAimZ: z,
     moveTarget: null, targetMon: null, lmbMode: null, stuckT: 0,
-    skillSlots: [null, null, null],
+    stealth: false,
+    stillT: 0,
+    castSlowT: 0,
+    shoveCd: 0,
+    moveNoiseT: 0,
+    torchT: 0,
+    hotbar: ['potion', 'torch', 'arrow'],
+    skillSlots: [{ id: 'whirlwind', rank: 1 }, { id: 'warcry', rank: 1 }, null],
     skillCds: [0, 0, 0],
+    skillCharges: [0, 0, 0],
     pendingPicks: 0,
     skillChoice: null,
     spinT: 0, spinHit1: false, spinHit2: false, spinHit3: false, spinRank: 1,
     chargeT: 0, chargeDx: 0, chargeDz: 1, chargeRank: 1, chargeHitSet: null,
     dodgeT: 0, dodgeDur: 0.26, dodgeCd: 0, dodgeDx: 0, dodgeDz: 1, invuln: 0,
     outOfCombatT: 5,
-    buffs: { warcry: 0, frenzy: 0, shield: 0, conduit: 0, conduitTick: 0 },
+    buffs: { warcry: 0, frenzy: 0, shield: 0, conduit: 0, conduitTick: 0, barrier: 0, barrierHp: 0, shadowstep: 0, shadowstepBonus: 0.5 },
     flash: 0, flinch: 0, dead: false, alive: true,
     torch: false, flame: null,
     lI: 76, lx: x, ly: y + 1.5, lz: z, lCol: 0xffa654, lseed: 1.7,
-    equip: { weapon: starterWeapon, shield: starterShield, armor: null, helm: null },
+    equip: { weapon: st.weapon, shield: st.shield, armor: null, helm: null },
     bag: [],
+    safe: [],
     stats: {},
     weapon: null, weaponTint: null, wScale: 1,
     shield: null, shieldTint: null,
     helm: false, crown: false, hood: false, helmTint: null,
     plate: false, robe: false, plateTint: null,
-    heavy: false, rollPitch: 0, jumpY: 0,
+    heavy: false, staff: false, rollPitch: 0, jumpY: 0,
   };
   recalcHeroStats(h, true);
   return h;
+}
+
+// 中断通用读条（saveHalf=true 时给箱子/尸体/保险箱保留一半进度）
+export function cancelChannel(saveHalf = true, silent = false) {
+  const ch = G.channel;
+  if (!ch) return false;
+  if (saveHalf && ch.target && ch.kind !== 'potion') {
+    ch.target._savedProg = Math.max(ch.target._savedProg || 0, Math.min(0.5, ch.t / Math.max(0.1, ch.dur)));
+  }
+  G.channel = null;
+  if (!silent && G.hero) {
+    addFloater(G.hero.x, G.hero.y + 1.75, G.hero.z, ch.kind === 'potion' ? '喝药中断' : '读条中断', '#ff9b7a', 0.95);
+  }
+  return true;
+}
+
+function updateChannel(h, dt, hasMove) {
+  const ch = G.channel;
+  if (!ch) return;
+  // 开箱/搜尸/保险箱移动超过 0.1 秒即打断并保留一半进度；喝药允许半速移动
+  if (ch.kind !== 'potion') {
+    if (hasMove) {
+      ch.moveBreakT = (ch.moveBreakT || 0) + dt;
+      if (ch.moveBreakT >= 0.1) {
+        cancelChannel(true);
+        return;
+      }
+    } else {
+      ch.moveBreakT = 0;
+    }
+  }
+  ch.t += dt;
+  ch.noiseAcc = (ch.noiseAcc || 0) + dt;
+  if (ch.noiseR > 0 && ch.noiseAcc >= 0.55) {
+    ch.noiseAcc = 0;
+    BUS.emit('noise', { x: h.x, z: h.z, r: ch.noiseR, kind: ch.kind });
+  }
+  if (ch.t >= ch.dur) {
+    G.channel = null;
+    if (ch.kind === 'potion') {
+      const def = CONSUMABLES.potion;
+      // 优先消耗背包里的药水，兼容直接扣 h.potions
+      if (!consumeBagItem(h, 'potion', 1)) h.potions = Math.max(0, (h.potions || 0) - 1);
+      else h.potions = Math.max(0, (h.potions || 0) - 1);
+      const heal = Math.round(h.maxHp * (def.healRatio || 0.45));
+      h.hp = Math.min(h.maxHp, h.hp + heal);
+      BUS.emit('sfx', { name: 'ignite', x: h.x, z: h.z, gain: 0.65, p: 0.2 });
+      fxTimed(4, h.x, h.y + 0.1, h.z, 3.2, 3.2, 0.35, 2.4, 0.7, 0.85, 0.45, { ground: true });
+      addFloater(h.x, h.y + 1.8, h.z, '+' + heal + ' HP', '#7ef28e', 1.15);
+    } else if (typeof ch.onDone === 'function') {
+      if (ch.target) ch.target._savedProg = 0;
+      ch.onDone(ch.target);
+    }
+  }
 }
 
 export function updateHero(dt, input = {}) {
   const {
     moveX = 0, moveZ = 0, aimX = 0, aimZ = 0,
     holdLmb = false, standAttack = false, autoAttack = false,
-    touchAtkDown = false, inside = false, isTouch = false, invOpen = false,
+    touchAtkDown = false, stealth = false, inside = false, isTouch = false, invOpen = false,
   } = input;
 
   const h = G.hero, B = G.B;
@@ -76,13 +156,49 @@ export function updateHero(dt, input = {}) {
   h.flinch = Math.max(0, h.flinch - dt * 5.0);
   h.invuln = Math.max(0, h.invuln - dt);
   h.dodgeCd = Math.max(0, h.dodgeCd - dt);
+  h.shoveCd = Math.max(0, (h.shoveCd || 0) - dt);
+  h.castSlowT = Math.max(0, (h.castSlowT || 0) - dt);
   for (let i = 0; i < 3; i++) h.skillCds[i] = Math.max(0, h.skillCds[i] - dt);
   h.comboReset = Math.max(0, h.comboReset - dt);
   h.atkBuffer = Math.max(0, h.atkBuffer - dt);
   h.outOfCombatT += dt;
 
+  // V1.3 耐力回复：停止消耗 1.3 秒后每秒回 18
+  h.staminaDelay = Math.max(0, (h.staminaDelay || 0) - dt);
+  if (h.staminaDelay <= 0 && h.stamina < h.maxStamina) {
+    h.stamina = Math.min(h.maxStamina, h.stamina + STAMINA_REGEN_RATE * dt);
+    if (h.staminaExhausted && h.stamina >= 25) h.staminaExhausted = false;
+  }
+
+  // 火把倒计时（90 秒）
+  if (h.torchT > 0) {
+    h.torchT = Math.max(0, h.torchT - dt);
+    h.torch = h.torchT > 0;
+    if (!h.torch && h.flame) {
+      removeFlame(h.flame);
+      h.flame = null;
+      addFloater(h.x, h.y + 1.8, h.z, '火把熄灭了', '#ffaa66', 1.0);
+    }
+  } else {
+    h.torch = false;
+  }
+  if (h.torch && !h.flame) {
+    h.flame = addFlame({ x: h.x, y: h.y + 1.3, z: h.z, size: 0.34, embers: 0.45, glow: 0.9 });
+  }
+  if (h.flame) {
+    h.flame.x = h.x; h.flame.y = h.y + 1.35; h.flame.z = h.z;
+  }
+
+  // 潜行状态（开火、翻滚、读条时会暂停潜行判定，但保持姿态输入）
+  h.stealth = !!stealth && h.dodgeT <= 0 && h.chargeT <= 0 && h.spinT <= 0;
+
   if (h.buffs.warcry > 0) h.buffs.warcry = Math.max(0, h.buffs.warcry - dt);
   if (h.buffs.frenzy > 0) h.buffs.frenzy = Math.max(0, h.buffs.frenzy - dt);
+  if (h.buffs.shadowstep > 0) h.buffs.shadowstep = Math.max(0, h.buffs.shadowstep - dt);
+  if (h.buffs.barrier > 0) {
+    h.buffs.barrier = Math.max(0, h.buffs.barrier - dt);
+    if (h.buffs.barrier <= 0) h.buffs.barrierHp = 0;
+  }
   if (h.buffs.shield > 0) {
     h.buffs.shield = Math.max(0, h.buffs.shield - dt);
     h.invuln = Math.max(h.invuln, 0.1);
@@ -101,14 +217,22 @@ export function updateHero(dt, input = {}) {
     }
   }
 
-  h.mana = Math.min(h.maxMana, h.mana + h.manaRegen * dt);
-  if (h.hp < h.maxHp && h.outOfCombatT > 4.0) {
-    h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.03 * dt);
+  // V1.3：彻底移除脱战自动回血，回血靠药水
+
+  // 深区进入统计（给主线第 6 环和深潜令悬赏用）
+  if (G.scene === 'raid' && B && B.zoneAt && B.zoneAt(h.x, h.z) === 'red') {
+    if (G.raidLog && !G.raidLog.visitedRed) {
+      G.raidLog.visitedRed = 1;
+      BUS.emit('ui:banner', { title: '进入深区 · 黑暗降临', dur: 2.2, danger: true });
+    }
   }
 
   for (const sh of G.shrines) {
     if (!sh.used && Math.hypot(sh.x - h.x, sh.z - h.z) < 1.35) activateShrine(sh);
   }
+
+  const hasKeyMove = Math.hypot(moveX, moveZ) > 0.05;
+  updateChannel(h, dt, hasKeyMove);
 
   if (h.chargeT > 0) {
     h.chargeT = Math.max(0, h.chargeT - dt);
@@ -116,7 +240,7 @@ export function updateHero(dt, input = {}) {
     resolveMove(B, h, h.x + h.chargeDx * chSpd * dt, h.z + h.chargeDz * chSpd * dt);
     h.mv = 1; h.ph += chSpd * dt * 2;
     if (rnd() < dt * 40) fxEmbers(h.x, h.y + 0.3, h.z, 2, 0.3);
-    const dmg = h.stats.dmg * (1.9 + (h.chargeRank - 1) * 0.34 + h.stats.skillBonus);
+    const dmg = h.stats.dmg * (1.9 + (h.chargeRank - 1) * 0.30 + h.stats.skillBonus);
     for (const m of G.mons) {
       if (m.dead || m.hp <= 0 || m.dying > 0 || h.chargeHitSet.has(m)) continue;
       if (Math.hypot(m.x - h.x, m.z - h.z) < m.rad + 1.45) {
@@ -128,7 +252,7 @@ export function updateHero(dt, input = {}) {
   } else if (h.dodgeT > 0) {
     h.dodgeT = Math.max(0, h.dodgeT - dt);
     const u = 1 - h.dodgeT / h.dodgeDur;
-    const dashSpd = 13.0;
+    const dashSpd = 13.5;
     resolveMove(B, h, h.x + h.dodgeDx * dashSpd * dt, h.z + h.dodgeDz * dashSpd * dt);
     h.rollPitch = u * TAU;
     h.jumpY = Math.sin(u * PI) * 0.32;
@@ -142,7 +266,6 @@ export function updateHero(dt, input = {}) {
       h.targetMon = null;
     }
 
-    const hasKeyMove = Math.hypot(moveX, moveZ) > 0.05;
     if (hasKeyMove) {
       h.moveTarget = null;
       h.targetMon = null;
@@ -157,19 +280,21 @@ export function updateHero(dt, input = {}) {
       }
     }
 
+    const wStyle = (h.stats && h.stats.weaponStyle) || 'melee';
     let effX = moveX, effZ = moveZ;
-    let wantAtk = false, atkX = aimX, atkZ = aimZ;
+    let holdAtkIntent = false;
+    let atkX = aimX, atkZ = aimZ;
     if (holdLmb && standAttack) {
-      wantAtk = true;
+      holdAtkIntent = true;
     } else if (holdLmb && touchAtkDown) {
-      wantAtk = true;
+      holdAtkIntent = true;
     } else if (hasKeyMove) {
-      if (holdLmb && h.lmbMode === 'attack') wantAtk = true;
+      if (holdLmb && h.lmbMode === 'attack') holdAtkIntent = true;
     } else if (h.targetMon) {
       const tm = h.targetMon;
       const dx = tm.x - h.x, dz = tm.z - h.z, d = Math.hypot(dx, dz);
-      const atkReach = h.stats.reach + tm.rad - 0.12;
-      if (d <= atkReach) { wantAtk = true; atkX = tm.x; atkZ = tm.z; }
+      const atkReach = (h.stats.reach || 2.1) + tm.rad - 0.12;
+      if (d <= atkReach) { holdAtkIntent = true; atkX = tm.x; atkZ = tm.z; }
       else if (d > 0.01) { effX = dx / d; effZ = dz / d; }
     } else if (h.moveTarget) {
       const mt = h.moveTarget;
@@ -178,19 +303,19 @@ export function updateHero(dt, input = {}) {
       else { effX = dx / d; effZ = dz / d; }
     }
 
+    // 触屏自动攻击辅助：V1.3 仅对近战武器生效
     let isAutoAtk = false;
-    if (!wantAtk && autoAttack && h.spinT <= 0 && G.phase === 'play') {
+    if (!holdAtkIntent && autoAttack && wStyle === 'melee' && h.spinT <= 0 && !G.channel && G.phase === 'play') {
       let autoMon = null, autoD = 1e9;
       for (const m of G.mons) {
         if (!m || m.dead || m.hp <= 0 || (m.dying || 0) > 0) continue;
         const d = Math.hypot(m.x - h.x, m.z - h.z);
-        if (d <= h.stats.reach + m.rad + 0.12 && d < autoD) {
+        if (d <= (h.stats.reach || 2.1) + m.rad + 0.12 && d < autoD) {
           autoD = d;
           autoMon = m;
         }
       }
       if (autoMon) {
-        wantAtk = true;
         isAutoAtk = true;
         atkX = autoMon.x;
         atkZ = autoMon.z;
@@ -201,13 +326,13 @@ export function updateHero(dt, input = {}) {
       h.spinT = Math.max(0, h.spinT - dt);
       h.yaw += dt * 25;
       const r = h.spinRank || 1;
-      const dm = (1.32 + (r - 1) * 0.26 + h.stats.skillBonus) * (h.buffs.warcry > 0 ? 1.38 : 1.0);
-      if (!h.spinHit1 && h.spinT < 0.42) { h.spinHit1 = true; performHeroMeleeHit(360, 1.42, dm, 1.4); }
-      if (!h.spinHit2 && h.spinT < 0.24) { h.spinHit2 = true; performHeroMeleeHit(360, 1.44, dm, 1.5); }
-      if (r >= 3 && !h.spinHit3 && h.spinT < 0.08) { h.spinHit3 = true; performHeroMeleeHit(360, 1.48, dm * 1.15, 1.8); }
+      const dm = (1.30 + (r - 1) * 0.24 + h.stats.skillBonus) * (h.buffs.warcry > 0 ? 1.35 : 1.0);
+      if (!h.spinHit1 && h.spinT < 0.42) { h.spinHit1 = true; performHeroMeleeHit(360, 1.42, dm, 1.4, { isSkill: true }); }
+      if (!h.spinHit2 && h.spinT < 0.24) { h.spinHit2 = true; performHeroMeleeHit(360, 1.44, dm, 1.5, { isSkill: true }); }
+      if (r >= 3 && !h.spinHit3 && h.spinT < 0.08) { h.spinHit3 = true; performHeroMeleeHit(360, 1.48, dm * 1.15, 1.8, { isSkill: true }); }
     }
 
-    const startSwing = () => {
+    const doSwing = (charged = false) => {
       let noLunge = false;
       if (hasKeyMove) {
         const ml0 = Math.hypot(moveX, moveZ) || 1;
@@ -217,49 +342,112 @@ export function updateHero(dt, input = {}) {
         }
       }
       h.autoSwing = isAutoAtk;
-      triggerHeroAttack(atkX, atkZ, noLunge);
+      triggerHeroAttack(atkX, atkZ, noLunge, { charged });
     };
 
+    // V1.3 7.5 蓄力重击交互：按住 < 0.22s 松开=轻击；按住 >= 0.22s 直接进入蓄力，0.6s 满松开=重击（绝不先甩轻击破坏背刺！）
+    const canCharge = (wStyle === 'melee' || wStyle === 'ranged') && !G.channel && h.spinT <= 0;
+    if (holdAtkIntent && canCharge && h.atk < 0) {
+      h.atkHoldT = (h.atkHoldT || 0) + dt;
+      h.atkAimX = atkX;
+      h.atkAimZ = atkZ;
+      if (h.atkHoldT >= CHARGE_ENTER_T) {
+        h.charging = true;
+        const adx = atkX - h.x, adz = atkZ - h.z;
+        if (Math.hypot(adx, adz) > 0.1) h.yaw = angDamp(h.yaw, Math.atan2(adx, adz), 14, dt);
+        if (h.atkHoldT >= CHARGE_FULL_T) h.chargeReady = true;
+      }
+    } else if (!holdAtkIntent && h.atkHeldPrev) {
+      if (h.atk < 0 && h.spinT <= 0 && !G.channel) {
+        if (h.chargeReady) {
+          atkX = h.atkAimX; atkZ = h.atkAimZ;
+          doSwing(true);
+        } else if (h.atkHoldT > 0) {
+          atkX = h.atkAimX; atkZ = h.atkAimZ;
+          doSwing(false);
+        }
+      }
+      h.atkHoldT = 0;
+      h.charging = false;
+      h.chargeReady = false;
+    } else if (holdAtkIntent && !canCharge && h.atk < 0 && h.spinT <= 0 && !G.channel) {
+      // 法杖：按下即可射法术弹
+      doSwing(false);
+    } else if (!holdAtkIntent) {
+      h.atkHoldT = 0;
+      h.charging = false;
+      h.chargeReady = false;
+    }
+    h.atkHeldPrev = holdAtkIntent;
+
     if (h.atk >= 0) {
-      h.atk += dt / h.atkDur;
+      h.atk += dt / Math.max(0.15, h.atkDur);
       if (h.atk >= 0.44 && !h.struck) {
         h.struck = true;
-        const arc = h.combo === 3 ? 195 : 140;
-        const reachMul = h.combo === 3 ? 1.25 : 1.04;
-        const dmgMul = h.combo === 3 ? 1.6 : h.combo === 2 ? 1.15 : 1.0;
-        const kbMul = (h.combo === 3 ? 1.7 : 1.0) * (h.stats.powers.has('titan') ? 1.6 : 1.0);
-        performHeroMeleeHit(arc, reachMul, dmgMul, kbMul);
+        const wDef = (h.stats && h.stats.weaponDef) || { dmgScale: 1, reach: 2.1 };
+        const charged = !!h.atkCharged;
+        const arc = charged ? 175 : (h.stats.wClass === 'greatsword' ? 165 : 135);
+        const reachMul = charged ? 1.18 : 1.0;
+        const kbMul = (charged ? 1.85 : (h.stats.wClass === 'greatsword' ? 1.45 : 1.0)) * (h.stats.powers.has('titan') ? 1.4 : 1.0);
+        performHeroMeleeHit(arc, reachMul, wDef.dmgScale || 1.0, kbMul, { charged });
       }
       if (h.atk >= 1) {
         h.atk = -1;
-        if (h.atkBuffer > 0 || wantAtk) {
+        h.atkCharged = false;
+        if (h.atkBuffer > 0) {
           h.atkBuffer = 0;
-          startSwing();
+          doSwing(false);
         } else {
           h.autoSwing = false;
         }
       }
-    } else if (wantAtk && h.spinT <= 0) {
-      startSwing();
-    } else {
+    } else if (isAutoAtk && h.spinT <= 0 && !G.channel) {
+      doSwing(false);
+    } else if (!holdAtkIntent) {
       h.autoSwing = false;
     }
 
-    const slowWhileAtk = h.atk >= 0 ? (h.autoSwing && hasKeyMove ? 0.68 : 0.42) : 1.0;
-    const frenzySpd = h.buffs.frenzy > 0 ? 1.24 : 1.0;
+    // 移速系数：蓄力 ×0.5、潜行 ×0.5、喝药读条 ×0.5、非喝药读条 0、施法 ×0.4、远程后退 ×0.75
+    let speedMul = 1.0;
+    if (G.channel) {
+      speedMul = G.channel.kind === 'potion' ? 0.5 : 0;
+    } else {
+      if (h.atk >= 0) speedMul *= (h.autoSwing && hasKeyMove ? 0.68 : 0.45);
+      if (h.charging) speedMul *= 0.5;
+      if (h.stealth) speedMul *= 0.5;
+      if (h.castSlowT > 0) speedMul *= 0.4;
+      if (h.buffs.frenzy > 0) speedMul *= 1.24;
+    }
+
     const ml = Math.hypot(effX, effZ);
+    if (ml > 0.05 && wStyle !== 'melee') {
+      const adx = aimX - h.x, adz = aimZ - h.z, al = Math.hypot(adx, adz);
+      if (al > 0.2 && ((effX / ml) * (adx / al) + (effZ / ml) * (adz / al)) < -0.5) {
+        speedMul *= 0.75; // 远程/法术向后撤步减速
+      }
+    }
+
     let vx = 0, vz = 0;
-    if (ml > 0.05) {
+    if (ml > 0.05 && speedMul > 0) {
       const throttle = Math.min(1, ml);
-      const spd = h.stats.spd * frenzySpd * slowWhileAtk * throttle;
+      const spd = h.stats.spd * speedMul * throttle;
       vx = (effX / ml) * spd;
       vz = (effZ / ml) * spd;
-      if (h.atk < 0 && h.spinT <= 0) h.yaw = angDamp(h.yaw, Math.atan2(vx, vz), 16, dt);
+      if (h.atk < 0 && h.spinT <= 0 && !h.charging) h.yaw = angDamp(h.yaw, Math.atan2(vx, vz), 16, dt);
       h.ph += spd * dt * 2.55;
       h.mv = damp(h.mv, throttle, 14, dt);
+      h.stillT = 0;
+      if (!h.stealth && G.scene === 'raid') {
+        h.moveNoiseT = (h.moveNoiseT || 0) + dt;
+        if (h.moveNoiseT >= 0.45) {
+          h.moveNoiseT = 0;
+          BUS.emit('noise', { x: h.x, z: h.z, r: 5, kind: 'move' });
+        }
+      }
     } else {
       h.mv = damp(h.mv, 0, 12, dt);
-      if (h.atk < 0 && h.spinT <= 0 && inside && !isTouch && !invOpen) {
+      h.stillT = (h.stillT || 0) + dt;
+      if (h.atk < 0 && h.spinT <= 0 && !h.charging && inside && !isTouch && !invOpen) {
         const dx = aimX - h.x, dz = aimZ - h.z;
         if (Math.hypot(dx, dz) > 0.35) h.yaw = angDamp(h.yaw, Math.atan2(dx, dz), 9, dt);
       }
@@ -287,12 +475,21 @@ export function drawHero(hoverMon = null) {
   if (!h || h.dead) return;
   rigHuman(KIT.foot, SPEC.foot, h);
   const pulse = 0.8 + 0.2 * Math.sin(G.t * 4);
-  if (h.buffs.shield > 0) {
+  if (h.buffs.barrier > 0 && h.buffs.barrierHp > 0) {
+    FX.add.push(h.x, h.y + 0.1, h.z, 2.3 * pulse, 2.3 * pulse, 0, 0, 0.55, 1.85, 2.8, 0.85, 4, 0, 0.5, 1);
+  } else if (h.buffs.shield > 0) {
     FX.add.push(h.x, h.y + 0.08, h.z, 2.2 * pulse, 2.2 * pulse, 0, 0, 2.4, 2.0, 0.7, 0.85, 4, 0, 0.5, 1);
+  } else if (h.charging) {
+    const cr = h.chargeReady ? 2.8 : 1.7;
+    const cg = h.chargeReady ? 1.8 : 1.2;
+    const cb = h.chargeReady ? 0.35 : 0.6;
+    FX.add.push(h.x, h.y + 0.08, h.z, 1.65 * pulse, 1.65 * pulse, 0, 0, cr, cg, cb, 0.78, 4, 0, 0.5, 1);
   } else {
-    FX.add.push(h.x, h.y + 0.06, h.z, 1.15, 1.15, 0, 0, 0.9, 1.35, 1.9, h.invuln > 0 ? 0.85 : 0.35, 4, 0, 0.55, 1);
+    const a = h.stealth ? 0.22 : (h.invuln > 0 ? 0.85 : 0.35);
+    FX.add.push(h.x, h.y + 0.06, h.z, 1.15, 1.15, 0, 0, h.stealth ? 0.5 : 0.9, h.stealth ? 1.6 : 1.35, 1.9, a, 4, 0, 0.55, 1);
   }
-  FX.add.push(h.x, h.y + 1.0, h.z, 2.6, 2.6, 0, 0, 1.1, 0.72, 0.32, 0.14 * pulse, 2, 0, 0, 0);
+  const glowSz = h.torch ? 3.8 : 2.2;
+  FX.add.push(h.x, h.y + 1.0, h.z, glowSz, glowSz, 0, 0, 1.1, 0.72, 0.32, (h.torch ? 0.22 : 0.12) * pulse, 2, 0, 0, 0);
 
   if (h.moveTarget) {
     const mt = h.moveTarget;

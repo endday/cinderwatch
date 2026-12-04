@@ -2,7 +2,7 @@ import * as THREE from '../core/three.js';
 import { PI, TAU, HPI, sat, lerp, vnoise, C, mixC, mulC, dist2 } from '../core/util.js';
 import { BH, NCH, ROAD_HALF, PATH_STEP } from './constants.js';
 import { Soup, gCyl, gDome, gOct, COL, L_ROCK, L_WOOD, L_THATCH, L_PLAIN } from '../render/gfx.js';
-import { PROP, POI_BUILDERS, buildBridgeAt } from './props.js';
+import { PROP, POI_BUILDERS, buildBridgeAt, buildCampFence } from './props.js';
 
 const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _sn = new THREE.Vector3();
 
@@ -306,6 +306,9 @@ export function buildChunkProps(B, chunk, rng) {
     if (fn) fn(B, ctx, poi, rng);
   }
 
+  // 基地的围墙：每个区块只建落在自己范围内的那一段（碰撞体存在建造它的区块里）
+  if (B.kind === 'camp') buildCampFence(B, ctx, chunk, rng);
+
   // 2. Deterministic Per-Chunk Wilderness Scattering
   const xMin = chunk.xMin + 0.8, xMax = chunk.xMax - 0.8;
   const zMin = chunk.zMin + 0.8, zMax = chunk.zMax - 0.8;
@@ -315,6 +318,8 @@ export function buildChunkProps(B, chunk, rng) {
 
   const free = (x, z, r, roadMin = 0.65) => {
     if (x < -BH + 2.2 + r || x > BH - 2.2 - r || z < -BH + 2.2 + r || z > BH - 2.2 - r) return false;
+    // 基地的围墙里面不长野外的杂物
+    if (B.campR && Math.hypot(x, z) < B.campR + r + 1) return false;
     if (B.cliffAt(x, z) > 0.55) return false;
     if (B.dRoadAt(x, z) < ROAD_HALF + roadMin + r) return false;
     if (B.dStrAt(x, z) < 1.6 + r) return false;
@@ -358,8 +363,18 @@ export function buildChunkProps(B, chunk, rng) {
     const T = new Soup(); build(T);
     ctx.put(T, p[0], p[1], { ry, s: o.s, r: o.r, dy: o.dy, ao: o.ao });
     placed.push([p[0], p[1], r]);
-    if (o.col === 'capsule') ctx.addCapsule(p[0], p[1], o.colLen || r * 2, o.colR || 0.42, ry);
-    else if (o.col !== 'none') ctx.addCircle(p[0], p[1], o.colR !== undefined ? o.colR : r * 0.88);
+    if (o.col === 'capsule') {
+      ctx.addCapsule(p[0], p[1], o.colLen || r * 2, o.colR || 0.42, ry);
+      if (chunk.occluders && (o.colLen || r * 2) >= 2.0) {
+        const hl = (o.colLen || r * 2) * 0.5;
+        const ca = Math.cos(ry), sa = Math.sin(ry);
+        chunk.occluders.capsules.push({ ax: p[0] - ca * hl, az: p[1] + sa * hl, bx: p[0] + ca * hl, bz: p[1] - sa * hl, r: o.colR || 0.42 });
+      }
+    } else if (o.col !== 'none') {
+      const cr = o.colR !== undefined ? o.colR : r * 0.88;
+      ctx.addCircle(p[0], p[1], cr);
+      if (chunk.occluders && cr >= 1.2) chunk.occluders.circles.push({ x: p[0], z: p[1], r: cr });
+    }
     return p;
   };
   const at = (x, z, build, r, T0, colR) => {
@@ -371,6 +386,49 @@ export function buildChunkProps(B, chunk, rng) {
     if (r) placed.push([x, z, r]);
     if (colR > 0) ctx.addCircle(x, z, colR);
   };
+
+  // 固定地图的自然掩体结构（密林、乱石堆、巨岩）：在结构内部密植，做出不能进入且挡视线的“建筑墙”
+  if (B.covers && B.covers.length) {
+    for (const cv of B.covers) {
+      if (cv.x + cv.r < xMin || cv.x - cv.r > xMax || cv.z + cv.r < zMin || cv.z - cv.r > zMax) continue;
+      if (cv.kind === 'forest') {
+        const step = 2.1;
+        for (let ox = -cv.r; ox <= cv.r; ox += step) {
+          for (let oz = -cv.r; oz <= cv.r; oz += step) {
+            if (ox * ox + oz * oz > (cv.r - 0.6) * (cv.r - 0.6)) continue;
+            const tx = cv.x + ox + rng.range(-0.55, 0.55);
+            const tz = cv.z + oz + rng.range(-0.55, 0.55);
+            if (tx < xMin || tx > xMax || tz < zMin || tz > zMax) continue;
+            const h = rng.range(3.8, 6.2);
+            const T = new Soup();
+            PROP.pine(T, rng, h);
+            ctx.put(T, tx, tz, { ry: rng() * TAU });
+            placed.push([tx, tz, 1.1]);
+          }
+        }
+      } else if (cv.kind === 'rocks') {
+        const nR = Math.max(6, Math.round(cv.r * 1.8));
+        for (let k = 0; k < nR; k++) {
+          const a = (k / nR) * TAU + rng.range(-0.3, 0.3);
+          const dist = k === 0 ? 0 : rng.range(0.3, cv.r * 0.78);
+          const rx = cv.x + Math.cos(a) * dist, rz = cv.z + Math.sin(a) * dist;
+          if (rx < xMin || rx > xMax || rz < zMin || rz > zMax) continue;
+          const rr0 = rng.range(1.3, 2.5);
+          const T = new Soup();
+          T.rock(rr0, 0, rr0 * 0.55, 0, mixC(COL.stoneD, COL.stone, rng()), { sc: [1.1, 1.35, 1.1] });
+          ctx.put(T, rx, rz, { ry: rng() * TAU, ao: [0, rr0 * 0.7, 0.7] });
+          placed.push([rx, rz, rr0]);
+        }
+      } else if (cv.kind === 'boulder') {
+        if (cv.x >= xMin && cv.x <= xMax && cv.z >= zMin && cv.z <= zMax) {
+          const T = new Soup();
+          T.rock(cv.r * 0.92, 0, cv.r * 0.62, 0, mixC(COL.stoneD, COL.stone, 0.45), { sc: [1.05, 1.45, 1.0] });
+          ctx.put(T, cv.x, cv.z, { ry: rng() * TAU, ao: [0, cv.r * 0.75, 0.75] });
+          placed.push([cv.x, cv.z, cv.r]);
+        }
+      }
+    }
+  }
 
   // Minor Wilderness Landmarks
   if (rng() < 0.28) {
@@ -412,7 +470,7 @@ export function buildChunkProps(B, chunk, rng) {
       const lx = lerp(sg.ax, sg.bx, rng()), lz = lerp(sg.az, sg.bz, rng());
       const sd2 = rng.sign(), d = ROAD_HALF + rng.range(0.12, 0.42);
       const gx = lx - (sg.bz - sg.az) / PATH_STEP * sd2 * d, gz = lz + (sg.bx - sg.ax) / PATH_STEP * sd2 * d;
-      if (gx > xMin && gx < xMax && gz > zMin && gz < zMax && B.dStrAt(gx, gz) >= 2.2) {
+      if (gx > xMin && gx < xMax && gz > zMin && gz < zMax && B.dStrAt(gx, gz) >= 2.2 && !(B.campR && Math.hypot(gx, gz) < B.campR)) {
         const rr0 = rng.range(0.08, 0.16), T = new Soup();
         T.rock(rr0, 0, rr0 * 0.3, 0, mixC(COL.roadD, COL.stone, rng()), { d: 0 });
         ctx.put(T, gx, gz, { ao: null });
@@ -462,6 +520,7 @@ export function buildChunkProps(B, chunk, rng) {
     const x = rng.range(xMin, xMax), z = rng.range(zMin, zMax);
     if (B.cliffAt(x, z) > 0.6 || B.dRoadAt(x, z) < ROAD_HALF + 0.35 || waterD(x, z) < 1.1 || slope(x, z) > 0.5) continue;
     if (nearPois.some(p => dist2(x, z, p.x, p.z) < p.flatR * p.flatR)) continue;
+    if (B.campR && Math.hypot(x, z) < B.campR) continue;
     const T = new Soup(); PROP.tuft(T, rng);
     ctx.put(T, x, z, { ao: null, s: rng.range(0.8, 1.5) });
   }

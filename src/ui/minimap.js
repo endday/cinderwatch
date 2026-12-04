@@ -1,6 +1,7 @@
 import { TAU, clamp } from '../core/util.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SHRINE_TYPES } from '../data/items.js';
+import { CAMP_STATIONS } from '../data/camp.js';
 import { BH, CHUNK, NCH, ROAD_HALF } from '../world/constants.js';
 import { R } from '../render/post.js';
 import { AU } from '../audio/synth.js';
@@ -9,7 +10,7 @@ import { FOG, fogExpAt, fogLiveAt } from '../gameplay/fog.js';
 import { U, safeInsets, isCompact, hexCss, toggleFullscreen, toggleMobileLandscape } from './context.js';
 import { addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame } from './primitives.js';
 
-export const MAP_BASE_N = 192;
+export const MAP_BASE_N = 2 * BH;
 export const RADAR_N = 72;
 
 const _radarCache = { seed: -1, fogVer: -1, qx: -999999, qz: -999999 };
@@ -78,6 +79,8 @@ export function bakeMapBase(B) {
   bctx.putImageData(img, 0, 0);
   U._mapBaseBuf = new Uint8ClampedArray(d);
   U._mapSeed = B.seed;
+  // 按地图对象记：基地和某一层的种子可能相同，按种子判断会显示旧图
+  U._mapBoard = B;
   _radarCache.seed = -1;
   _fullCache.seed = -1;
 }
@@ -176,7 +179,7 @@ export function drawTopRightSettings(ctx, mapFrameLeft, topY, compact) {
 
 export function drawMinimap(ctx) {
   if (!G.B || !FOG || !FOG.worldExp) return;
-  if (U._mapSeed !== G.B.seed || !U._mapBaseBuf) bakeMapBase(G.B);
+  if (U._mapBoard !== G.B || !U._mapBaseBuf) bakeMapBase(G.B);
 
   const sf = safeInsets(), padT = sf[1], padR = sf[2];
   const compact = isCompact();
@@ -256,7 +259,7 @@ export function drawMinimap(ctx) {
       if (!poi.discovered && fogExpAt(poi.x, poi.z) <= 0.16) continue;
       const p = toR(poi.x, poi.z);
       if (p.x < mx - 6 || p.x > mx + ms + 6 || p.y < my - 6 || p.y > my + ms + 6) continue;
-      ctx.strokeStyle = poi.type === 'arena' ? '#ff7068' : (poi.type === 'keep' ? '#f2cf78' : '#b89cf0');
+      ctx.strokeStyle = CAMP_STATIONS[poi.type] ? CAMP_STATIONS[poi.type].color : (poi.type === 'arena' ? '#ff7068' : (poi.type === 'keep' ? '#f2cf78' : '#b89cf0'));
       ctx.lineWidth = 1.2;
       ctx.strokeRect(p.x - 3, p.y - 3, 6, 6);
     }
@@ -304,7 +307,7 @@ export function drawMinimap(ctx) {
   }
 
   let activeBoss = null;
-  if (G.mons) {
+  if (G.mons && G.scene !== 'camp') {
     for (const m of G.mons) {
       if (m.dead) continue;
       if (m.def && m.def.boss) { activeBoss = m; continue; }
@@ -343,6 +346,19 @@ export function drawMinimap(ctx) {
     drawRadarEdgeArrow(ctx, G.portal.x, G.portal.z, rcx, rcz, RADAR_N, mx, my, ms, '#62e5ff', '#10202e');
   }
 
+  // 局内的撤离点：探索过以后显示为绿色圆点，不在视野里时在雷达边缘指方向
+  if (G.scene !== 'camp') {
+    for (const e of G.exits) {
+      if (!e || fogExpAt(e.x, e.z) < 0.14) continue;
+      const p = toR(e.x, e.z);
+      ctx.fillStyle = e.kind === 'boss' ? '#8ff2dc' : '#5cf0a0';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.2, 0, TAU);
+      ctx.fill();
+      drawRadarEdgeArrow(ctx, e.x, e.z, rcx, rcz, RADAR_N, mx, my, ms, '#5cf0a0', '#10202e');
+    }
+  }
+
   if (G.hero && !G.hero.dead) {
     const p = toR(G.hero.x, G.hero.z);
     ctx.save();
@@ -373,15 +389,16 @@ export function drawMinimap(ctx) {
   addHit(mx, my, ms, ms, () => {
     U.worldMapOpen = !U.worldMapOpen;
     if (U.worldMapOpen) { U.invOpen = false; U.forgeOpen = false; }
-  }, { title: '全层大地图', body: '点击展开 192×192 全层地形与地标。' });
+  }, { title: G.B.kind === 'camp' ? '基地地图' : '全层大地图', body: '点击展开 ' + (2 * BH) + '×' + (2 * BH) + ' ' + (G.B.kind === 'camp' ? '基地' : '全层') + '地形与地标。' });
 
-  const bioName = G.B.bio ? G.B.bio.name : 'Ash Isle';
-  pxText(ctx, 'F' + (G.level + 1) + ' · ' + bioName, mx + ms * 0.5, my + ms + 11, 1, '#c9b386', 'center');
+  const campMap = G.B.kind === 'camp';
+  const bioName = campMap ? '灰烬营地' : (G.B.bio ? G.B.bio.name : 'Ash Isle');
+  pxText(ctx, campMap ? '基地 · ' + bioName : 'F' + (G.level + 1) + ' · ' + bioName, mx + ms * 0.5, my + ms + 11, 1, '#c9b386', 'center');
 }
 
 export function drawWorldMapModal(ctx) {
   if (!U.worldMapOpen || !G.B || !FOG || !FOG.worldExp) return;
-  if (U._mapSeed !== G.B.seed || !U._mapBaseBuf) bakeMapBase(G.B);
+  if (U._mapBoard !== G.B || !U._mapBaseBuf) bakeMapBase(G.B);
 
   ctx.fillStyle = 'rgba(4, 3, 7, 0.78)';
   ctx.fillRect(0, 0, U.W, U.H);
@@ -401,7 +418,8 @@ export function drawWorldMapModal(ctx) {
   const bioNm = G.B.bio ? G.B.bio.name : 'Ash Isle';
   const totCells = Math.max(1, FOG.worldN * FOG.worldN);
   const expPct = clamp(Math.round((FOG.exploredCells / totCells) * 100), 1, 100);
-  textC(ctx, '第 ' + (G.level + 1) + ' 层 · ' + bioNm + ' (192×192 · 已探索 ' + expPct + '%)', px + 14, py + 19, 13, '#f4d182', 'left', '700');
+  const campMap = G.B.kind === 'camp';
+  textC(ctx, (campMap ? '灰烬营地' : '第 ' + (G.level + 1) + ' 层 · ' + bioNm) + ' (' + (2 * BH) + '×' + (2 * BH) + ' · 已探索 ' + expPct + '%)', px + 14, py + 19, 13, '#f4d182', 'left', '700');
 
   const cxBtn = px + pw - 32, cyBtn = py + 7;
   drawSocketFrame(ctx, cxBtn, cyBtn, 24, { active: isHover(cxBtn, cyBtn, 24, 24) });
@@ -451,7 +469,7 @@ export function drawWorldMapModal(ctx) {
       const disc = poi.discovered || fogExpAt(poi.x, poi.z) > 0.16;
       if (!disc) continue;
       const p = worldToMap(poi.x, poi.z, mx, my, mapS);
-      const col = poi.type === 'arena' ? '#ff7068' : (poi.type === 'keep' ? '#ffe082' : '#d2b8ff');
+      const col = CAMP_STATIONS[poi.type] ? CAMP_STATIONS[poi.type].color : (poi.type === 'arena' ? '#ff7068' : (poi.type === 'keep' ? '#ffe082' : '#d2b8ff'));
       ctx.fillStyle = col;
       ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
       textC(ctx, poi.name, p.x, p.y - 10, 10, col, 'center', '700');
@@ -482,7 +500,26 @@ export function drawWorldMapModal(ctx) {
     }
   }
 
-  if (G.mons) {
+  // 已探索区域内没开的圣物匣：给一个“去哪搜”的目标；普通箱子不标
+  if (G.containers) {
+    ctx.fillStyle = '#ffb35c';
+    for (const c of G.containers) {
+      if (c.opened || c.kind !== 'relic' || fogExpAt(c.x, c.z) <= 0.14) continue;
+      const p = worldToMap(c.x, c.z, mx, my, mapS);
+      ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
+    }
+  }
+
+  if (G.mons && G.scene !== 'camp') {
+    // 普通怪和精英只显示当前视野内的，和小地图同一规则；首领始终显示
+    for (const m of G.mons) {
+      if (m.dead || !m.def || m.def.boss) continue;
+      if (fogLiveAt(m.x, m.z) < 0.16) continue;
+      const p = worldToMap(m.x, m.z, mx, my, mapS);
+      ctx.fillStyle = m.elite ? '#ffcb47' : '#d63e3e';
+      const s = m.elite ? 2.2 : 1.4;
+      ctx.fillRect(p.x - s, p.y - s, s * 2, s * 2);
+    }
     for (const m of G.mons) {
       if (m.dead || !m.def || !m.def.boss) continue;
       const p = worldToMap(m.x, m.z, mx, my, mapS);
@@ -504,7 +541,21 @@ export function drawWorldMapModal(ctx) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, 5, 0, TAU);
     ctx.stroke();
-    textC(ctx, '裂隙', p.x, p.y - 11, 10, '#72ebff', 'center', '700');
+    textC(ctx, campMap ? '出发门' : '裂隙', p.x, p.y - 11, 10, '#72ebff', 'center', '700');
+  }
+
+  // 撤离点：走到附近后显示；需要钥匙的用另一种颜色
+  if (!campMap) {
+    for (const e of G.exits) {
+      if (!e || fogExpAt(e.x, e.z) < 0.14) continue;
+      const p = worldToMap(e.x, e.z, mx, my, mapS);
+      const key = e.need === 'key';
+      ctx.fillStyle = e.kind === 'boss' ? '#8ff2dc' : (key ? '#5cf0a0' : '#7dffb0');
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.6, 0, TAU);
+      ctx.fill();
+      textC(ctx, key ? '撤离·钥匙' : '撤离', p.x, p.y - 10, 9.5, '#8ff2c0', 'center', '700');
+    }
   }
 
   if (G.hero && !G.hero.dead) {
@@ -530,5 +581,5 @@ export function drawWorldMapModal(ctx) {
   ctx.strokeStyle = '#70542b';
   ctx.lineWidth = 1.2;
   ctx.strokeRect(mx + 0.5, my + 0.5, mapS - 1, mapS - 1);
-  textC(ctx, '白标:英雄 · 金方:堡垒 · 紫方:遗迹 · 红圆:首领 · 蓝圈:裂隙 · [Esc]关闭', px + pw * 0.5, py + ph - 14, 10, '#b5a68a', 'center');
+  textC(ctx, '白:英雄 · 方:地标 · 红点:怪 · 金块:精英 · 红圆:首领 · 蓝圈:裂隙 · 绿圆:撤离 · 橙方:圣物匣', px + pw * 0.5, py + ph - 14, 9.5, '#b5a68a', 'center');
 }

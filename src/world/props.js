@@ -324,6 +324,14 @@ export function buildBridgeAt(B, ctx, br, rng) {
   }
 }
 
+function addCampGate(TG) {
+  TG.box(2.0, 2.5, 0.04, 0, 1.25, -0.85, [0.45, 0.9, 1.5], { emis: 0.55, jit: 0, rough: 0.3 });
+  for (let k = 0; k < 9; k++) {
+    const th = PI * (k + 0.5) / 9;
+    TG.box(0.16, 0.16, 0.1, Math.cos(th) * 0.9, 1.5 + Math.sin(th) * 0.9, -0.77, [0.8, 0.5, 1.6], { emis: 0.6, jit: 0, r: [0, 0, th - HPI] });
+  }
+}
+
 export function buildKeepAt(B, ctx, poi, rng) {
   const kx = poi.x, ky = poi.y, oz = poi.z + 3.0;
   const TG = new Soup(), TT = new Soup();
@@ -360,6 +368,7 @@ export function buildKeepAt(B, ctx, poi, rng) {
   }
   for (const by of [1.95, 2.4]) TG.box(2.0, 0.07, 0.07, 0, by, -0.3, COL.iron, { l: L_METAL });
   for (const bx of [-1.02, -0.34, 0.34, 1.02]) mas(TG, 0.42, 0.44, 0.42, bx, 4.05, -0.3);
+  if (B.kind === 'camp') addCampGate(TG);
   mas(TG, 2.9, 0.2, 1.5, 0, 3.9, -0.75, sl);
   const run = (x0, dir, hs) => hs.forEach((h, k) => {
     const x = x0 + dir * (k + 0.5) * 1.35;
@@ -696,6 +705,199 @@ export function buildSanctumAt(B, ctx, poi, rng) {
   ctx.put(T, ox, oz, { y: y0, ao: [0, 0.75, 0.65] });
 }
 
+export function buildCampDepotAt(B, ctx, poi, rng) {
+  const ox = poi.x, y0 = poi.y, oz = poi.z, ry = poi.ang || 0, T = new Soup();
+  const cs = Math.cos(ry), sn = Math.sin(ry);
+  const wPt = (lx, lz) => [ox + lx * cs + lz * sn, oz - lx * sn + lz * cs];
+  const yP = 0.25, wd = COL.woodD, wc = () => mulC(COL.wood, 0.7 + 0.3 * rng());
+  T.box(7.0, 0.25, 6.0, 0, 0.125, 0, COL.stoneD, { l: L_MASON });
+  for (let k = 0; k < 4; k++) T.box(1.64, 0.05, 1.34, -2.46 + k * 1.64, 0.26, 0, mixC(COL.stone, COL.stoneL, rng()), { l: L_MASON });
+  const wall = (len, x, z, a) => {
+    const W = new Soup();
+    W.box(len, 0.9, 0.4, 0, 0.45, 0, mixC(COL.stoneD, COL.stone, rng()), { l: L_MASON });
+    for (let k = 0; k < 3; k++) W.box(len, 0.56, 0.3, 0, 1.18 + k * 0.56, 0, wc(), { l: L_WOOD });
+    T.merge(W, { p: [x, yP, z], ry: a });
+    const wp = wPt(x, z);
+    ctx.addCapsule(wp[0], wp[1], len, 0.3, ry + a);
+  };
+  wall(6.5, 0, -2.8, 0);
+  wall(5.6, -3.25, 0, HPI);
+  wall(5.6, 3.25, 0, HPI);
+  for (const [px, pz] of [[-3.25, -2.8], [3.25, -2.8], [-3.25, 2.8], [3.25, 2.8]]) T.box(0.5, 2.65, 0.5, px, yP + 1.325, pz, wd, { l: L_WOOD });
+  for (const rx of [-3.15, -1.05, 1.05, 3.15]) T.box(0.14, 0.14, 7.0, rx, yP + 2.53, 0, wd, { l: L_WOOD });
+  for (const rz of [-3.25, 3.25]) T.box(7.7, 0.16, 0.12, 0, yP + 2.52, rz, wd, { l: L_WOOD });
+  T.box(7.8, 0.15, 6.8, 0, yP + 2.675, 0, mulC(COL.woodD, 1.1), { l: L_WOOD });
+  clothPanel(T, { x0: -2.6, x1: 2.6, yTop: yP + 2.45, len: 0.5, z: 3.33, col: COL.clothT, rng, sway: 0.3, rag: 0.5 });
+  T.box(6.2, 0.9, 0.6, 0, yP + 0.45, 2.2, wc(), { l: L_WOOD });
+  T.box(6.4, 0.1, 0.78, 0, yP + 0.95, 2.2, COL.woodL, { l: L_WOOD });
+  T.box(0.44, 0.26, 0.32, -1.7, yP + 1.13, 2.2, COL.clothT, { l: L_CLOTH, r: [0, 0.2, 0] });
+  T.box(0.5, 0.14, 0.36, 0.3, yP + 1.07, 2.25, COL.woodL, { l: L_WOOD });
+  T.box(0.3, 0.2, 0.26, 1.3, yP + 1.1, 2.15, COL.boneD, { l: L_BONE, r: [0, -0.3, 0] });
+  PROP.crate(T, -2.0, yP, -1.4, 0.7, rng, 0.3);
+  PROP.crate(T, -1.9, yP + 0.7, -1.5, 0.5, rng, 0.1);
+  PROP.barrel(T, 2.1, yP, -1.6, 1.0, rng);
+  PROP.barrel(T, 1.5, yP, -2.1, 0.9, rng);
+  PROP.crate(T, 2.6, yP, 0.3, 0.6, rng, -0.4);
+  T.ico(0.32, -2.7, yP + 0.22, 0.5, mulC(COL.clothT, 0.9), { sc: [1, 0.72, 0.9], l: L_CLOTH, d: 1 });
+  PROP.barrel(T, 4.0, 0, 1.5, 1.0, rng);
+  PROP.crate(T, 4.1, 0, 2.4, 0.6, rng, 0.5);
+  const ep = wPt(4.05, 1.95); ctx.addCircle(ep[0], ep[1], 0.75);
+  const Bn = new Soup(); PROP.banner(Bn, rng, COL.clothT, 2.7); T.merge(Bn, { p: [-4.2, 0, 2.9], ry: PI });
+  const bp = wPt(-4.2, 2.9); ctx.addCircle(bp[0], bp[1], 0.18);
+  const cp = wPt(0, 2.2); ctx.addCapsule(cp[0], cp[1], 6.2, 0.35, ry);
+  ctx.put(T, ox, oz, { y: y0, ry, ao: [0, 0.75, 0.65] });
+}
+
+export function buildCampForgeAt(B, ctx, poi, rng) {
+  const ox = poi.x, y0 = poi.y, oz = poi.z, ry = poi.ang || 0, T = new Soup();
+  const cs = Math.cos(ry), sn = Math.sin(ry);
+  const wPt = (lx, lz) => [ox + lx * cs + lz * sn, oz - lx * sn + lz * cs];
+  const wd = COL.woodD;
+  for (const [px, pz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
+    T.box(0.44, 0.2, 0.44, px, 0.1, pz, COL.stoneD, { l: L_MASON });
+    T.seg([px, 0.15, pz], [px, 3.0, pz], 0.15, 0.11, wd, { l: L_WOOD, n: 6 });
+    const wp = wPt(px, pz);
+    ctx.addCircle(wp[0], wp[1], 0.25);
+  }
+  for (const [a, b] of [[[-2.2, -2.2], [2.2, -2.2]], [[-2.2, 2.2], [2.2, 2.2]], [[-2.2, -2.2], [-2.2, 2.2]], [[2.2, -2.2], [2.2, 2.2]]]) T.seg([a[0], 2.86, a[1]], [b[0], 2.86, b[1]], 0.08, 0.08, wd, { l: L_WOOD, n: 4 });
+  T.seg([-2.6, 3.52, 0], [2.6, 3.52, 0], 0.09, 0.09, wd, { l: L_WOOD, n: 4 });
+  for (const rfx of [-2.2, 0, 2.2]) {
+    T.seg([rfx, 2.9, -2.3], [rfx, 3.44, 0], 0.06, 0.06, wd, { l: L_WOOD, n: 4 });
+    T.seg([rfx, 3.44, 0], [rfx, 2.9, 2.3], 0.06, 0.06, wd, { l: L_WOOD, n: 4 });
+  }
+  for (const s of [-1, 1]) T.box(5.4, 0.1, 2.9, 0, 3.2, s * 1.42, mulC(COL.woodD, 1.15), { l: L_WOOD, r: [s * 0.2, 0, 0] });
+  for (let k = 0; k < 7; k++) {
+    const a = rng() * TAU, d = rng.range(1.3, 2.0), gx = Math.cos(a) * d, gz = Math.sin(a) * d;
+    if (gz > 1.2 && Math.abs(gx) < 1.2) continue;
+    T.rock(rng.range(0.1, 0.2), gx, 0.06, gz, mixC(COL.stoneD, COL.stone, rng()));
+  }
+  for (let k = 0; k < 6; k++) {
+    const a = rng() * TAU, d = rng.range(1.2, 2.2);
+    T.box(0.1, 0.06, 0.1, Math.cos(a) * d, 0.03, Math.sin(a) * d, mulC(COL.iron, 0.6), { r: [0, rng() * TAU, 0] });
+  }
+  const tbx = 1.9, tbz = -0.5;
+  T.box(0.8, 0.1, 2.2, tbx, 0.95, tbz, COL.wood, { l: L_WOOD });
+  T.box(0.7, 0.06, 2.0, tbx, 0.35, tbz, mulC(COL.wood, 0.8), { l: L_WOOD });
+  for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) T.box(0.12, 0.9, 0.12, tbx + dx * 0.3, 0.45, tbz + dz * 0.95, wd, { l: L_WOOD });
+  for (const [ix, iz, ic] of [[0.12, -0.6, COL.ironL], [-0.1, -0.45, COL.ironL], [0.05, -0.3, COL.steel], [-0.12, -0.15, COL.bronze], [0.1, 0.3, COL.iron]]) T.box(0.24, 0.09, 0.12, tbx + ix, 1.045, tbz + iz, ic, { l: L_METAL, rough: 0.5, r: [0, rng.range(-0.3, 0.3), 0] });
+  T.box(0.3, 0.22, 0.2, tbx + 0.1, 1.11, tbz + 0.75, wd, { l: L_WOOD });
+  const tb = wPt(tbx, tbz);
+  ctx.addCapsule(tb[0], tb[1], 2.2, 0.42, ry + HPI);
+  const fx = -2.0, fz = 1.0;
+  T.box(1.1, 0.85, 0.9, fx, 0.425, fz, COL.stoneD, { l: L_MASON });
+  T.box(0.5, 0.4, 0.1, fx, 0.45, fz + 0.41, COL.black, { jit: 0 });
+  T.box(0.4, 0.26, 0.04, fx, 0.38, fz + 0.42, COL.ember, { emis: 0.35, jit: 0 });
+  T.box(0.7, 0.06, 0.5, fx, 0.88, fz, COL.ember, { emis: 0.5, jit: 0 });
+  T.cyl(0.55, 0.6, fx, 1.6, fz, COL.iron, { n: 4, l: L_METAL, rt: 0.5, r: [0, PI / 4, 0], rough: 0.7 });
+  T.box(0.3, 1.4, 0.3, fx, 2.55, fz, COL.stoneD, { l: L_MASON });
+  const ff = wPt(fx, fz);
+  ctx.addCircle(ff[0], ff[1], 0.6);
+  ctx.addFire(ff[0], y0 + 1.0, ff[1], 0.4);
+  PROP.barrel(T, -1.8, 0, -1.7, 1.0, rng);
+  T.cyl(0.19, 0.02, -1.8, 0.55, -1.7, COL.crystal, { n: 8, rough: 0.1, jit: 0, emis: 0.03 });
+  const qq = wPt(-1.8, -1.7); ctx.addCircle(qq[0], qq[1], 0.34);
+  const wx = 0.8, wz = -2.05;
+  for (const s of [-1, 1]) T.box(0.1, 1.5, 0.1, wx + s * 0.6, 0.75, wz, wd, { l: L_WOOD });
+  for (const y of [1.35, 0.5]) T.box(1.3, 0.08, 0.08, wx, y, wz, COL.wood, { l: L_WOOD });
+  for (const [dx, ic] of [[-0.38, COL.ironL], [0.02, COL.bronze]]) {
+    T.box(0.05, 1.45, 0.05, wx + dx, 0.72, wz + 0.1, ic, { l: L_METAL, rough: 0.5, r: [-0.16, 0, 0] });
+    T.box(0.2, 0.05, 0.06, wx + dx, 1.17, wz + 0.03, COL.iron, { l: L_METAL, r: [-0.16, 0, 0] });
+  }
+  T.box(0.05, 1.7, 0.05, wx + 0.38, 0.85, wz + 0.12, wd, { l: L_WOOD, r: [-0.16, 0, 0] });
+  T.cone(0.05, 0.26, wx + 0.38, 1.82, wz - 0.04, COL.steel, { n: 4, l: L_METAL, rough: 0.5, r: [-0.16, 0, 0] });
+  const rk = wPt(wx, wz);
+  ctx.addCapsule(rk[0], rk[1], 1.3, 0.3, ry);
+  ctx.put(T, ox, oz, { y: y0, ry, ao: [0, 0.75, 0.65] });
+}
+
+export function buildCampBoardAt(B, ctx, poi, rng) {
+  const ox = poi.x, y0 = poi.y, oz = poi.z, ry = poi.ang || 0, T = new Soup();
+  const cs = Math.cos(ry), sn = Math.sin(ry);
+  const wPt = (lx, lz) => [ox + lx * cs + lz * sn, oz - lx * sn + lz * cs];
+  const wd = COL.woodD;
+  for (const px of [-1.6, 1.6]) {
+    T.box(0.5, 0.2, 0.5, px, 0.1, 0, COL.stoneD, { l: L_MASON });
+    T.box(0.18, 2.8, 0.18, px, 1.4, 0, wd, { l: L_WOOD });
+    const wp = wPt(px, 0);
+    ctx.addCircle(wp[0], wp[1], 0.22);
+  }
+  T.box(3.2, 1.8, 0.12, 0, 1.8, 0.05, mulC(COL.wood, 0.85), { l: L_WOOD });
+  T.box(3.6, 0.08, 0.5, 0, 2.88, 0.1, wd, { l: L_WOOD, r: [0.25, 0, 0] });
+  const slots = [0, 1, 2, 3, 4, 5, 6, 7, 8], nP = rng.int(6, 9);
+  for (let k = 8; k > 0; k--) { const j = rng.int(0, k), t = slots[k]; slots[k] = slots[j]; slots[j] = t; }
+  for (let k = 0; k < nP; k++) {
+    const s = slots[k], px = (s % 3 - 1) * 1.0 + rng.range(-0.12, 0.12), py = 2.3 - Math.floor(s / 3) * 0.48 + rng.range(-0.06, 0.06);
+    T.box(0.28 + rng() * 0.12, 0.34 + rng() * 0.1, 0.02, px, py, 0.125, rng() < 0.6 ? COL.bone : COL.boneD, { r: [0, 0, rng.range(-0.14, 0.14)] });
+  }
+  for (const [bx, bz, col] of [[-2.5, 0.1, COL.clothB], [2.5, 0.1, COL.clothR]]) {
+    const Bn = new Soup(); PROP.banner(Bn, rng, col, 2.6); T.merge(Bn, { p: [bx, 0, bz], ry: bx < 0 ? PI : 0 });
+  }
+  for (const sx of [-1, 1]) {
+    T.box(0.9, 0.4, 0.9, sx * 3.9, 0.2, 0.5, COL.stoneD, { l: L_MASON });
+    const Brz = new Soup(); PROP.brazier(Brz, rng); T.merge(Brz, { p: [sx * 3.9, 0.4, 0.5] });
+    const fp = wPt(sx * 3.9, 0.5);
+    ctx.addFire(fp[0], y0 + 1.54, fp[1], 0.46);
+    ctx.addCircle(fp[0], fp[1], 0.5);
+  }
+  const bp = wPt(0, 0.05);
+  ctx.addCapsule(bp[0], bp[1], 3.2, 0.3, ry);
+  ctx.put(T, ox, oz, { y: y0, ry, ao: [0, 0.75, 0.65] });
+}
+
+export function buildCampAltarAt(B, ctx, poi, rng) {
+  const ox = poi.x, y0 = poi.y, oz = poi.z, ry = poi.ang || 0, T = new Soup();
+  const cs = Math.cos(ry), sn = Math.sin(ry);
+  const wPt = (lx, lz) => [ox + lx * cs + lz * sn, oz - lx * sn + lz * cs];
+  const rot = (x, z) => wPt(x - ox, z - oz);
+  buildSanctumAt(B, Object.assign({}, ctx, {
+    put: (S, x, z, o = {}) => ctx.put(S, x, z, Object.assign({}, o, { ry })),
+    addCircle: (x, z, r) => { const p = rot(x, z); ctx.addCircle(p[0], p[1], r); },
+    addCapsule: (x, z, len, r, a = 0) => { const p = rot(x, z); ctx.addCapsule(p[0], p[1], len, r, ry + a); },
+    addFire: (x, y, z, s) => { const p = rot(x, z); ctx.addFire(p[0], y, p[1], s); },
+  }), poi, rng);
+  T.box(0.8, 0.9, 0.8, 0, 0.88, 0, COL.stone, { l: L_MASON, jit: 0.03 });
+  T.box(0.96, 0.1, 0.96, 0, 1.38, 0, COL.stoneL, { l: L_MASON });
+  T.box(0.96, 0.1, 0.96, 0, 0.48, 0, COL.stoneL, { l: L_MASON });
+  for (let k = 0; k < 4; k++) {
+    const a = k * HPI;
+    T.box(0.14, 0.36, 0.02, Math.cos(a) * 0.42, 0.92, Math.sin(a) * 0.42, [0.75, 0.6, 1.5], { emis: 0.4, jit: 0, r: [0, -a + HPI, 0] });
+  }
+  T.add(gOct(), { s: [0.24, 0.46, 0.24], p: [0, 1.9, 0], c: [0.75, 0.6, 1.5], emis: 0.5, jit: 0, rough: 0.25 });
+  ctx.put(T, ox, oz, { y: y0, ao: [0, 0.75, 0.65] });
+  ctx.addCircle(ox, oz, 0.6);
+}
+
+export function buildCampFence(B, ctx, chunk, rng) {
+  const R = B.campR, T = new Soup();
+  const inC = (x, z) => x >= chunk.xMin && x < chunk.xMax && z >= chunk.zMin && z < chunk.zMax;
+  const nS = Math.round(TAU * R / 2.4), nP = Math.round(TAU * R / 0.5), torch = [];
+  for (let k = 0; k < nS; k += 8) torch.push(k / nS * TAU);
+  for (let k = 0; k < nP; k++) {
+    const a = k / nP * TAU, px = Math.cos(a) * R, pz = Math.sin(a) * R;
+    if (!inC(px, pz)) continue;
+    if (torch.some(t => { const d = Math.abs(a - t); return Math.min(d, TAU - d) * R < 0.4; })) continue;
+    const py = ctx.H(px, pz) - 0.05, hh = rng.range(1.4, 1.8), c = mulC(COL.wood, 0.65 + 0.35 * rng());
+    T.cyl(0.12, hh, px, py + hh / 2, pz, c, { n: 6, l: L_WOOD, grad: [-hh / 2, 0, 0.6], r: [rng.range(-0.04, 0.04), 0, rng.range(-0.04, 0.04)] });
+    T.cone(0.12, 0.3, px, py + hh + 0.15, pz, mulC(c, 1.15), { n: 6, l: L_WOOD });
+  }
+  for (let k = 0; k < nS; k++) {
+    const ax = Math.cos(k / nS * TAU) * R, az = Math.sin(k / nS * TAU) * R, bx = Math.cos((k + 1) / nS * TAU) * R, bz = Math.sin((k + 1) / nS * TAU) * R;
+    const mx = (ax + bx) / 2, mz = (az + bz) / 2, len = Math.hypot(bx - ax, bz - az), both = inC(ax, az) && inC(bx, bz), mid = inC(mx, mz);
+    if (k % 8 === 0 && inC(ax, az)) {
+      const ty = ctx.H(ax, az) - 0.05;
+      T.cyl(0.11, 2.2, ax, ty + 1.1, az, COL.woodD, { n: 6, l: L_WOOD, grad: [-1.1, 0, 0.6] });
+      T.cyl(0.16, 0.1, ax, ty + 2.1, az, COL.iron, { n: 6, l: L_METAL });
+      T.box(0.14, 0.14, 0.14, ax, ty + 2.2, az, COL.ember, { emis: 0.5, jit: 0 });
+      ctx.addFire(ax, ty + 2.1, az, 0.4);
+    }
+    if (!both && !mid) continue;
+    const ay = ctx.H(ax, az), by = ctx.H(bx, bz);
+    for (const h of [0.55, 1.25]) T.seg([ax, ay + h, az], [bx, by + h, bz], 0.06, 0.06, COL.woodD, { l: L_WOOD, n: 4 });
+    if (mid) ctx.addCapsule(mx, mz, len, 0.3, Math.atan2(-(bz - az), bx - ax));
+  }
+  ctx.put(T, 0, 0, { y: 0, ao: null });
+}
+
 export const POI_BUILDERS = {
   keep: buildKeepAt,
   cave: buildCaveAt,
@@ -706,4 +908,8 @@ export const POI_BUILDERS = {
   crossroads: buildCrossroadsAt,
   ruinTower: buildRuinTowerAt,
   sanctum: buildSanctumAt,
+  campDepot: buildCampDepotAt,
+  campForge: buildCampForgeAt,
+  campBoard: buildCampBoardAt,
+  campAltar: buildCampAltarAt,
 };

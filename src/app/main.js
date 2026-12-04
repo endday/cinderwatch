@@ -4,7 +4,7 @@ import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { BIOMES, BIOME } from '../data/biomes.js';
 import { MON } from '../data/monsters.js';
 import { BH, CHUNK, NCH } from '../world/constants.js';
-import { genLayout } from '../world/layout.js';
+import { genLayout, genCampLayout } from '../world/layout.js';
 import { buildBoard, updateChunkStreaming, ensureChunksAround, buildChunk, unloadChunk } from '../world/terrain.js';
 import { SH, initMaterials } from '../render/gfx.js';
 import { R, initRenderer, resizeRenderer, clientToGame, renderFrame } from '../render/post.js';
@@ -17,9 +17,20 @@ import { WX, initWeather } from '../render/weather.js';
 import { initKits, beginParts, endParts, updateDebris } from '../render/rig.js';
 import { initBestiary } from '../render/bestiary.js';
 import { AU } from '../audio/synth.js';
-import { G } from '../gameplay/state.js';
-import { FOG, FOG_WIN_SPAN, updateFog, fogExpAt, fogLiveAt } from '../gameplay/fog.js';
-import { rollItem, itemStatRows, pickupGroundLoot, gambleItem, enhanceEquipped } from '../gameplay/inventory.js';
+import { G, CAMP } from '../gameplay/state.js';
+import {
+  loadCamp, onFloorReady, onBossDefeated, onHeroDied, onGearEnhanced, settleRaid, departRaid, returnToCamp, resetCamp,
+  buyUpgrade, setStartFloor, equipFromStash, unequipToStash, sellFromStash, stashFree,
+  rerollBounties, insureEquipped, applyBounties,
+} from '../gameplay/camp.js';
+import { updateRaid, beginExtract, useRiftDeep, hasRiftKey, riftOptions, drawRaidFx } from '../gameplay/raid.js';
+import { drawContainers, openContainer } from '../gameplay/containers.js';
+import { FOG, FOG_WIN_SPAN, updateFog, computeHeroVisionR, fogExpAt, fogLiveAt } from '../gameplay/fog.js';
+import { handleNoiseEvent } from '../gameplay/ai.js';
+import {
+  rollItem, itemStatRows, pickupGroundLoot, gambleItem, enhanceEquipped,
+  safeStore, safeTake, rollJunk, rollRandomJunk,
+} from '../gameplay/inventory.js';
 import { initArpgKits, spawnLoot, updateAndDrawLoot } from '../gameplay/loot.js';
 import {
   openSkillChoice, chooseSkillCard, selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
@@ -31,11 +42,12 @@ import {
 } from '../gameplay/monsters.js';
 import {
   makeBoardHooks, activateChunkEntities, hibernateChunkEntities, activateBoard,
-  populateFloor, spawnFloorBoss, openRiftPortal, enterRiftPortal,
+  populateFloor, populateCamp, spawnFloorBoss, enterRiftPortal,
   updatePortalAndObjective, updatePhase, setPhase,
 } from '../gameplay/floor.js';
 import { PX } from '../ui/pixelfont.js';
 import { UI } from '../ui/index.js';
+import { U } from '../ui/context.js';
 
 const _torchCands = [];
 
@@ -65,13 +77,26 @@ function wireEvents() {
     UI.invOpen = false;
     UI.forgeOpen = false;
     UI.worldMapOpen = false;
+    UI.campTab = null;
+    UI.riftSel = null;
+    UI.itemMenu = null;
   });
-  BUS.on('game:heroDied', () => setPhase('defeat'));
-  BUS.on('game:bossDefeated', () => openRiftPortal());
+  BUS.on('game:setPhase', p => setPhase(p));
+  BUS.on('game:heroDied', () => onHeroDied());
+  BUS.on('game:bossDefeated', e => onBossDefeated(e));
+  BUS.on('game:enhanced', () => onGearEnhanced());
+  BUS.on('noise', ev => handleNoiseEvent(ev));
+  BUS.on('floor:ready', B => {
+    onFloorReady(B);
+    // 调试参数：raid=N 推进局内时间；lit=1 点火把；zone=red 传送深区
+    if (HASH.raid && G.scene === 'raid') G.raidT = Math.min(G.raidLimit + 30, +HASH.raid || 0);
+    if (HASH.lit === '1' && G.hero) { G.hero.torchT = 90; G.hero.torch = true; }
+    if (HASH.zone === 'red' && G.hero && G.scene === 'raid') { G.hero.x = 0; G.hero.z = -56; }
+  });
 }
 
 function isUiModalOpen() {
-  return !!(UI.invOpen || UI.forgeOpen || UI.worldMapOpen || (G.hero && G.hero.skillChoice));
+  return !!(UI.invOpen || UI.forgeOpen || UI.worldMapOpen || UI.campTab || UI.riftSel || UI.itemMenu || (G.hero && G.hero.skillChoice));
 }
 
 function cameraCtx() {
@@ -99,16 +124,20 @@ export function step(rdt) {
   G.hbars.length = 0;
   updateFX(dt, G.t);
 
-  const live = G.phase === 'play' || G.phase === 'defeat';
+  const live = G.phase === 'play' || G.phase === 'defeat' || G.phase === 'over';
+  // 营地里没有战斗：怪和弹道不更新、不绘制
+  const fighting = G.scene !== 'camp';
   if (live) {
     if (G.hero && !G.hero.dead) {
       updateChunkStreaming(B, G.hero.x, G.hero.z, 1);
-      updateFog(G.hero.x, G.hero.z);
+      const visR = computeHeroVisionR(G.hero, B);
+      updateFog(G.hero.x, G.hero.z, visR, B);
     }
     const uiBlock = isUiModalOpen();
     const mv = UI.getMoveInput();
     const aim = (UI.isTouch || UI.touchAtkDown) ? UI.getCombatAim('attack') : UI.getAimWorld();
     const standAttack = !!(UI.keys && typeof UI.keys.has === 'function' && (UI.keys.has('ShiftLeft') || UI.keys.has('ShiftRight')));
+    const stealth = !!(U.stealthToggle || (UI.keys && typeof UI.keys.has === 'function' && (UI.keys.has('ControlLeft') || UI.keys.has('ControlRight'))));
     const autoAttack = !!(UI.isTouchHud() && UI.autoAtk && !uiBlock);
 
     if (G.phase === 'play') {
@@ -121,20 +150,28 @@ export function step(rdt) {
         standAttack,
         autoAttack,
         touchAtkDown: UI.touchAtkDown,
+        stealth,
         inside: UI.inside,
         isTouch: UI.isTouch,
         invOpen: UI.invOpen,
       });
     }
     if (!(G.hero && G.hero.skillChoice)) {
-      updateArpgMonsters(dt);
-      updateMeteorsAndHazards(dt);
-      updateAndDrawProjectiles(dt);
+      if (fighting) {
+        updateArpgMonsters(dt);
+        updateMeteorsAndHazards(dt);
+        updateAndDrawProjectiles(dt);
+        updateRaid(rdt);
+      }
       updateAndDrawLoot(dt);
       updatePortalAndObjective(dt);
     }
     drawHero(UI.hoverMon);
-    for (const m of G.mons) drawArpgMonster(m, G.t);
+    if (fighting) {
+      for (const m of G.mons) drawArpgMonster(m, G.t);
+      drawContainers();
+      drawRaidFx();
+    }
   }
 
   // Waterfall / Lavafall ambient spray
@@ -168,6 +205,13 @@ export function step(rdt) {
   _torchCands.length = 0;
   if (G.hero && !G.hero.dead) _torchCands.push(G.hero);
   if (G.portal) _torchCands.push(G.portal);
+  // 局内的撤离点和没开的高价值容器也发光
+  if (G.scene !== 'camp') {
+    for (const e of G.exits) if (e) _torchCands.push(e);
+    for (const c of G.containers) if (!c.opened && c.lI > 0) _torchCands.push(c);
+  }
+  // 基地里的功能点也发光
+  for (const s of G.stations) if (s && s.alive) _torchCands.push(s);
   if (G.forge && G.forge.lI > 0 && fogExpAt(G.forge.x, G.forge.z) > 0.14) _torchCands.push(G.forge);
   if (G.shrines) {
     for (const s of G.shrines) if (!s.used && s.lI > 0 && fogExpAt(s.x, s.z) > 0.14) _torchCands.push(s);
@@ -194,7 +238,8 @@ export function step(rdt) {
 function renderStep(render = true) {
   applyCamera(R, FX.shakeX, FX.shakeY);
   if (render) {
-    const fogScale = (G.phase === 'crumble' || G.phase === 'rise') ? 0 : (1 / FOG_WIN_SPAN);
+    // 过场和基地里不压暗：迷雾窗口只盖住英雄周围约 38 单位，盖不住整个基地
+    const fogScale = (G.phase === 'crumble' || G.phase === 'rise' || (G.B && G.B.kind === 'camp')) ? 0 : (1 / FOG_WIN_SPAN);
     renderFrame({
       fogScale,
       movingShadows: !!(G.B && G.B.movingCast),
@@ -252,8 +297,16 @@ export function boot() {
   if (HASH.lite) R.lite = 1;
   if (HASH.rotate) R.rotDir = HASH.rotate === '-1' ? -1 : 1;
 
+  // 营地存档；网址参数 reset=1 清档重来，gold=N 调试金币，camp=0 跳过营地直接进裂隙
+  loadCamp();
+  if (HASH.reset) resetCamp();
+  if (HASH.gold) CAMP.gold = Math.max(0, +HASH.gold | 0);
+  if (HASH.camp !== undefined) G.scene = HASH.camp === '0' ? 'raid' : 'camp';
+  // 基地地图的种子跟着存档走；没有就随机定一个，之后回营地都是同一张
+  if (!CAMP.boardSeed) CAMP.boardSeed = 1 + Math.floor(Math.random() * 9000);
   G.best = STORAGE.getNumber(STORAGE_KEYS.best, 1);
-  G.autoEquip = STORAGE.getBool(STORAGE_KEYS.autoEquip, true);
+  // V1.3：默认关闭自动换装，避免局内无脑变强
+  G.autoEquip = STORAGE.getBool(STORAGE_KEYS.autoEquip, false);
   UI.autoAtk = STORAGE.getBool(STORAGE_KEYS.autoAtk, true);
   AU.setMuted(STORAGE.getBool(STORAGE_KEYS.muted, false));
 
@@ -283,10 +336,15 @@ export function boot() {
         : (HASH.seed ? 0 : Math.floor(Math.random() * BIOMES.length)))) - G.boardIndex;
   }
 
-  const B = G.B = buildBoard(G.boardSeed++, G.boardIndex++, makeBoardHooks());
+  // 在营地里就建基地地图，否则直接建一张局内地图（网址参数 camp=0 的调试路径）
+  const inCamp = G.scene === 'camp';
+  const B = G.B = inCamp
+    ? buildBoard(CAMP.boardSeed, 0, makeBoardHooks(), 'camp')
+    : buildBoard(G.boardSeed++, G.boardIndex++, makeBoardHooks());
   R.scene.add(B.group);
   activateBoard(B, true);
-  populateFloor(B, false);
+  if (inCamp) populateCamp(B);
+  else populateFloor(B, false);
 
   if (G.hero) {
     CAM.x = G.hero.x;
@@ -312,14 +370,20 @@ export function boot() {
 
     window.__cw = {
       BH, CHUNK, NCH,
-      G, R, CAM, UI, LT, FX, PX, MON, FOG, BUS,
+      G, R, CAM, UI, U, LT, FX, PX, MON, FOG, BUS,
       step, tick, spawnLoot, rollItem, itemStatRows, pickupGroundLoot,
-      spawnArpgMonster, killArpgMonster, spawnFloorBoss, openRiftPortal, enterRiftPortal,
+      spawnArpgMonster, killArpgMonster, spawnFloorBoss, onBossDefeated, enterRiftPortal,
       openSkillChoice, chooseSkillCard, selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
       gambleItem, enhanceEquipped,
-      genLayout, buildBoard, updateChunkStreaming, ensureChunksAround, buildChunk, unloadChunk,
+      genLayout, genCampLayout, buildBoard, updateChunkStreaming, ensureChunksAround, buildChunk, unloadChunk, populateCamp,
       activateChunkEntities, hibernateChunkEntities,
       fogExpAt, fogLiveAt,
+      // 搜打撤：营地、局内规则、容器、保险箱、材料
+      CAMP, loadCamp, resetCamp, departRaid, returnToCamp, settleRaid, onFloorReady,
+      buyUpgrade, setStartFloor, equipFromStash, unequipToStash, sellFromStash, stashFree,
+      rerollBounties, insureEquipped, applyBounties,
+      beginExtract, useRiftDeep, hasRiftKey, riftOptions, updateRaid,
+      openContainer, drawContainers, safeStore, safeTake, rollJunk, rollRandomJunk,
       resizeRenderer, clientToGame,
       setRotate: dir => {
         R.rotDir = dir === -1 ? -1 : 1;

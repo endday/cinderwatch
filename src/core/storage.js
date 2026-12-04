@@ -1,11 +1,12 @@
 /**
- * Safe persistence helpers for user preferences and best run records.
+ * Safe persistence helpers for user preferences, best run records and the camp (stash, gold, upgrades).
  */
 export const STORAGE_KEYS = {
   best: 'cinderwatch.arpg.best',
   muted: 'cinderwatch.arpg.muted',
   autoEquip: 'cinderwatch.arpg.autoEquip',
   autoAtk: 'cinderwatch.arpg.autoAtk',
+  camp: 'cinderwatch.arpg.camp',
 };
 
 function getBackend(storage) {
@@ -57,6 +58,28 @@ export const STORAGE = {
       const store = getBackend(storage);
       if (!store) return false;
       store.setItem(key, val ? '1' : '0');
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  getJSON(key, fallback = null, storage = null) {
+    try {
+      const store = getBackend(storage);
+      if (!store) return fallback;
+      const raw = store.getItem(key);
+      if (!raw) return fallback;
+      const val = JSON.parse(raw);
+      return val && typeof val === 'object' ? val : fallback;
+    } catch {
+      return fallback;
+    }
+  },
+  setJSON(key, val, storage = null) {
+    try {
+      const store = getBackend(storage);
+      if (!store) return false;
+      store.setItem(key, JSON.stringify(val));
       return true;
     } catch {
       return false;
