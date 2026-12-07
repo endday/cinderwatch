@@ -69,7 +69,7 @@ export function breakChestsAround(cx, cz, radius) {
         _lm.compose(_lv.set(ch.x + rr(-0.2, 0.2), ch.y + 0.3, ch.z + rr(-0.2, 0.2)), _lq, _ls.set(1, 1, 1));
         addDebris(KIT.plank, _lm, null, rr(-2.5, 2.5), rr(3.0, 5.5), rr(-2.5, 2.5), rr(4, 12), 2.5);
       }
-      const gold = Math.round((16 + G.level * 8) * rr(0.85, 1.35));
+      const gold = Math.round((16 + G.level * 8) * rr(0.85, 1.35) * (1 + ((G.hero && G.hero.stats && G.hero.stats.lootGoldMul) || 0)));
       dropArpgCoins(ch.x, ch.y + 0.4, ch.z, gold, 5);
       if (rnd() < 0.42) {
         const rar = rnd() < 0.52 ? 'rare' : 'magic';
@@ -133,6 +133,11 @@ export function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1.0, op
       const leech = Math.max(1, Math.round(dealt * h.stats.lifesteal));
       h.hp = Math.min(h.maxHp, h.hp + leech);
     }
+    if (opts.charged && h.stats.powers.has('bleed') && m.hp > 0) {
+      m.bleedT = Math.max(m.bleedT || 0, 6.0);
+      m.bleedTick = m.bleedTick || 0.5;
+      m.bleedDps = Math.max(4, Math.round(h.stats.dmg * 0.35));
+    }
     if (h.stats.powers.has('frost') || h.stats.frostDmg > 0.1 || (h.stats.wClass === 'frostmace')) {
       m.slowF = Math.max(m.slowF, 0.4); m.slowT = Math.max(m.slowT, 2.0);
     }
@@ -144,7 +149,7 @@ export function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1.0, op
         }
       }
     }
-    if (h.stats.powers.has('storm') && rnd() < 0.38) {
+    if (h.stats.powers.has('storm') && h.stats.wClass !== 'sword' && rnd() < 0.38) {
       const near = G.mons.find(o => o !== m && !o.dead && o.hp > 0 && Math.hypot(o.x - m.x, o.z - m.z) < 4.8);
       if (near) {
         fxBolt([m.x, m.y + m.hitH, m.z], [near.x, near.y + near.hitH, near.z], 0.22, [0.55, 0.9, 2.0], 0.08);
@@ -154,9 +159,30 @@ export function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1.0, op
   }
 
   if (hits > 0) {
-    // V1.3 7.4：近战普攻命中回复 4 点耐力（每次挥砍至多回一次）
+    // 唤雷之锋：每第 3 下轻击触发连锁闪电
+    if (!opts.isSkill && !opts.charged && h.stats.wClass === 'sword' && h.stats.powers.has('storm')) {
+      h._lightHitCount = (h._lightHitCount || 0) + 1;
+      if (h._lightHitCount % 3 === 0) {
+        const maxJump = 3 + (h.stats.powers.has('set_storm_4') ? 2 : 0);
+        const chain = G.mons.filter(o => !o.dead && o.hp > 0 && Math.hypot(o.x - h.x, o.z - h.z) < 7.5).slice(0, maxJump);
+        let prev = [h.x, h.y + 1.1, h.z];
+        const lDmg = h.stats.dmg * 0.75 * (1 + (h.stats.shockDmg || 0));
+        BUS.emit('sfx', { name: 'zap', x: h.x, z: h.z, gain: 0.7, p: 0.9 });
+        for (const t of chain) {
+          fxBolt(prev, [t.x, t.y + t.hitH, t.z], 0.24, [0.55, 1.1, 2.4], 0.09);
+          hitArpgMonster(t, lDmg, 'shock', 0, 0);
+          prev = [t.x, t.y + t.hitH, t.z];
+        }
+      }
+    }
+    // 灰烬征服者 4 件：蓄力重击命中后回复 20 点耐力
+    if (opts.charged && h.stats.powers.has('set_conq_4')) {
+      h.stamina = Math.min(h.maxStamina, (h.stamina || 0) + 20);
+      addFloater(h.x, h.y + 1.9, h.z, '+20 耐力', '#f6c860', 0.95);
+    }
+    // V1.3 7.4：近战普攻命中回复 4 点耐力 + 回气后缀加成
     if (!opts.isSkill) {
-      h.stamina = Math.min(h.maxStamina, (h.stamina || 0) + 4);
+      h.stamina = Math.min(h.maxStamina, (h.stamina || 0) + 4 + ((h.stats && h.stats.hitStamina) || 0));
     }
     h.outOfCombatT = 0;
     FX.shake = Math.min(0.85, FX.shake + (opts.charged || arcDeg > 240 ? 0.28 : 0.12));
@@ -169,7 +195,7 @@ export function pickMonsterAt(wx, wz, screenX, screenY, projectFn = null) {
   let bestScore = 1e9;
   for (const m of G.mons) {
     if (m.dead || m.hp <= 0 || m.dying > 0) continue;
-    if (fogLiveAt(m.x, m.z) < 0.14 && !m.aggro) continue;
+    if (fogLiveAt(m.x, m.z) < 0.08 && !m.aggro) continue;
     const wd = Math.hypot(m.x - wx, m.z - wz);
     let sd = 1e9;
     if (screenX !== undefined && screenY !== undefined && projectFn) {
@@ -215,8 +241,9 @@ export function hitHero(dmg, kx, kz, opts = {}) {
     }
   }
 
-  // 硬直打断蓄力重击
-  if (h.charging) {
+  const powers = (h.stats && h.stats.powers) || new Set();
+  // 硬直打断蓄力重击（稳固战靴免疫硬直打断）
+  if (h.charging && !powers.has('steadfast')) {
     h.charging = false;
     h.chargeReady = false;
     h.atkHoldT = 0;
@@ -225,19 +252,47 @@ export function hitHero(dmg, kx, kz, opts = {}) {
   }
 
   const mitigation = calcArmorMitigation(h.stats.armor);
-  // 盾牌正面格挡 -30%
+  // 盾牌正面格挡
   let blockMul = 1.0;
+  let blockedFront = false;
   if (h.stats && h.stats.block > 0 && (kx || kz)) {
     const hfx = Math.sin(h.yaw), hfz = Math.cos(h.yaw);
     const kl = Math.hypot(kx, kz) || 1;
-    // 攻击方向 kx,kz 指向英雄背后，若与英雄朝向相反（点积 < -0.25），说明来自正面
     if (((kx / kl) * hfx + (kz / kl) * hfz) < -0.25) {
       blockMul = 1 - h.stats.block;
+      blockedFront = true;
     }
   }
+  if (blockedFront) {
+    h._blockCount = (h._blockCount || 0) + 1;
+    if (powers.has('set_guard_4')) {
+      h.buffs.freeShove = true;
+    }
+    if (powers.has('ember_shield') && h._blockCount % 3 === 0) {
+      BUS.emit('sfx', { name: 'explode', x: h.x, z: h.z, gain: 0.75, p: 0.8 });
+      fxTimed(4, h.x, h.y + 0.1, h.z, 7.2, 7.2, 2.8, 1.1, 0.3, 0.9, 0.4, { ground: true });
+      fxEmbers(h.x, h.y + 0.6, h.z, 18, 1.1);
+      const sDmg = h.stats.dmg * 1.4 * (1 + (h.stats.fireDmg || 0));
+      for (const m of G.mons) {
+        if (!m.dead && m.hp > 0 && Math.hypot(m.x - h.x, m.z - h.z) < 4.2 + m.rad) {
+          hitArpgMonster(m, sDmg, 'fire', m.x - h.x, m.z - h.z);
+        }
+      }
+    }
+  }
+
+  // 三系抗性减免（单系最高 60%）
+  let resMul = 1.0;
+  if (opts.elem === 'fire') resMul = 1 - Math.min(0.60, h.stats.fireRes || 0);
+  else if (opts.elem === 'shock') resMul = 1 - Math.min(0.60, h.stats.shockRes || 0);
+  else if (opts.elem === 'frost') resMul = 1 - Math.min(0.60, h.stats.frostRes || 0);
+
+  // 血坠：生命 <=30% 全减伤 -30%
+  const lowHpMul = (powers.has('lowhp_dr') && h.hp <= h.maxHp * 0.30) ? 0.70 : 1.0;
   // 深区摸黑易伤 +15%
   const darkMul = isHeroInDeepDark(h, G.B) ? 1.15 : 1.0;
-  let taken = Math.max(2, Math.round(dmg * mitigation * blockMul * darkMul));
+  const rawTaken = Math.max(2, Math.round(dmg * mitigation * blockMul * resMul * lowHpMul * darkMul));
+  let taken = rawTaken;
 
   // 奥术屏障护盾吸收
   if (h.buffs && h.buffs.barrier > 0 && h.buffs.barrierHp > 0) {
@@ -256,17 +311,23 @@ export function hitHero(dmg, kx, kz, opts = {}) {
     h.outOfCombatT = 0;
     BUS.emit('ui:hurt', 0.9);
     FX.shake = Math.min(1.0, FX.shake + 0.35);
-    h.vx += (kx || 0) * 3.8;
-    h.vz += (kz || 0) * 3.8;
+    const kbMul = 1 - clamp((h.stats && h.stats.kbResist) || 0, 0, 0.85);
+    h.vx += (kx || 0) * 3.8 * kbMul;
+    h.vz += (kz || 0) * 3.8 * kbMul;
     BUS.emit('sfx', { name: 'clash', x: h.x, z: h.z, gain: 0.8, p: rnd() });
     spawnDamageNumber(h, taken, { isHero: true });
   }
 
-  if (h.stats.powers.has('thorns')) {
+  if ((h.stats.thorns || 0) > 0 && opts.attacker && !opts.attacker.dead && opts.attacker.hp > 0) {
+    const refDmg = Math.max(2, Math.round(rawTaken * h.stats.thorns));
+    hitArpgMonster(opts.attacker, refDmg, 'blunt', 0, 0, 0, { reflect: true });
+  }
+
+  if (powers.has('thorns')) {
     for (const m of G.mons) {
       if (!m.dead && m.hp > 0 && Math.hypot(m.x - h.x, m.z - h.z) < 3.5) {
         fxBolt([h.x, h.y + 0.9, h.z], [m.x, m.y + m.hitH, m.z], 0.18, [1.8, 1.4, 0.5], 0.06);
-        hitArpgMonster(m, h.stats.dmg * 0.65, 'shock', m.x - h.x, m.z - h.z);
+        hitArpgMonster(m, h.stats.dmg * 0.65 * (1 + (h.stats.shockDmg || 0)), 'shock', m.x - h.x, m.z - h.z);
       }
     }
   }
@@ -406,45 +467,74 @@ export function hitArpgMonster(m, rawDmg, kind, dx, dz, bonusCrit = 0, opts = {}
   const fromZ = opts.fromZ !== undefined ? opts.fromZ : (h ? h.z : m.z - (dz || 0));
 
   const wasOutOfCombat = !m.aggro && m.aiState !== 'combat';
-  const isBackstab = wasOutOfCombat && isAttackFromBehind(m, fromX, fromZ);
+  const powers = (h && h.stats && h.stats.powers) || new Set();
+  const isBackstab = wasOutOfCombat && (isAttackFromBehind(m, fromX, fromZ) || powers.has('omni_backstab'));
   const isCharged = !!opts.charged;
   const isHeavy = !!opts.heavy || isCharged;
 
-  // V1.3 7.11 技巧总倍率采用同区加算（杜绝背刺×重击×处刑者 20 倍核弹）
+  // V1.3 7.11 技巧总倍率采用同区加算（杜绝指数爆炸）
   let trickAdd = 0;
   if (isBackstab) trickAdd += 1.0 + ((h && h.stats && h.stats.backstabDmg) || 0);
   if (isCharged) trickAdd += 1.5 + ((h && h.stats && h.stats.heavyDmg) || 0);
-  if (h && h.buffs && h.buffs.shadowstep > 0) {
+  if (h && h.buffs && h.buffs.shadowstep > 0 && !opts.dot && !opts.reflect) {
     trickAdd += (h.buffs.shadowstepBonus || 0.5);
     h.buffs.shadowstep = 0;
   }
-  if (h && h.stats && h.stats.powers.has('exec') && m.hp >= m.maxHp) {
+  if (wasOutOfCombat && h && h.stats && h.stats.firstStrikeDmg > 0) {
+    trickAdd += h.stats.firstStrikeDmg;
+  }
+  if (h && h.stats) {
+    if ((m.role === 'roamer' || m.role === 'scavenger') && h.stats.vsRoamerDmg > 0) trickAdd += h.stats.vsRoamerDmg;
+    else if ((m.role === 'guardian' || m.role === 'patrol') && h.stats.vsGuardianDmg > 0) trickAdd += h.stats.vsGuardianDmg;
+    else if ((m.role === 'elite' || m.role === 'boss' || m.def?.boss) && h.stats.vsBossDmg > 0) trickAdd += h.stats.vsBossDmg;
+  }
+  if (powers.has('exec') && m.hp >= m.maxHp) {
     trickAdd += 1.0;
   }
-  if (h && h.stats && h.stats.powers.has('frost') && m.slowT > 0) {
+  if (powers.has('frost') && m.slowT > 0) {
+    trickAdd += 0.40;
+  }
+  if (opts.farEagle && Math.hypot(m.x - fromX, m.z - fromZ) >= 14.0) {
     trickAdd += 0.30;
+  }
+  if (powers.has('set_fire_4') && (kind === 'fire' || kind === 'blast')) {
+    m.fireBrand = Math.min(2, (m.fireBrand || 0) + 1);
+    m.fireBrandT = 5.0;
+    trickAdd += m.fireBrand * 0.12;
   }
 
   let dmg = rawDmg * (1 + trickAdd);
 
-  // 暴击（深区无光时暴击率减半）
+  // 暴击（深区无光时暴击率减半，守夜人护符豁免惩罚）
   let isCrit = false;
-  let critChance = (h ? h.stats.crit : 0.08) + (h && h.buffs.warcry > 0 ? 0.18 : 0) + (h && h.buffs.frenzy > 0 ? 0.22 : 0) + bonusCrit;
-  if (isHeroInDeepDark(h, G.B)) critChance *= 0.5;
-  if (rnd() < critChance) {
+  let critChance = (h ? h.stats.crit : 0.08) + (h && h.buffs.warcry > 0 ? 0.18 : 0) + (h && h.buffs.frenzy > 0 ? 0.22 : 0) + (h && h.buffs.evasionCrit > 0 ? 0.20 : 0) + bonusCrit;
+  if (isHeroInDeepDark(h, G.B) && !powers.has('nightwatch_charm')) critChance *= 0.5;
+  if (!opts.dot && !opts.reflect && rnd() < critChance) {
     isCrit = true;
     dmg *= h ? h.stats.critMul : 1.75;
+    if (powers.has('ember_crit') && !opts.noChain) {
+      fxExplosion(m.x, m.y + 0.3, m.z, 0.55);
+      for (const o of G.mons) {
+        if (o !== m && !o.dead && o.hp > 0 && Math.hypot(o.x - m.x, o.z - m.z) < 2.6) {
+          o.burnT = Math.max(o.burnT || 0, 3.0);
+          o.burnTick = o.burnTick || 0.5;
+          o.burnDps = Math.max(4, Math.round((h ? h.stats.dmg : 20) * 0.25));
+          hitArpgMonster(o, (h ? h.stats.dmg : 20) * 0.55 * (1 + ((h && h.stats && h.stats.fireDmg) || 0)), 'fire', 0, 0, 0, { noChain: true });
+        }
+      }
+    }
   }
 
-  // V1.3 第 1 期简化防御：重甲减免所有物理 45%（重击减免减半 -> 22.5%）；驻守者/精英正面盾减伤 50%（背刺无视，重击破盾 2s）
+  // V1.3 防御：重甲物理减免受 armorPen 削减；驻守者/精英正面盾受破城者豁免
   const isPhys = kind === 'sword' || kind === 'blunt' || kind === 'pierce' || !kind;
   const isHeavyArmor = m.def.armorType === 'heavy' || (m.def.armor && m.def.armor < 0.9);
   if (isPhys && isHeavyArmor) {
-    const red = isHeavy ? 0.225 : 0.45;
+    const baseRed = isHeavy ? 0.225 : 0.45;
+    const red = Math.max(0, baseRed * (1 - ((h && h.stats && h.stats.armorPen) || 0)));
     dmg *= (1 - red);
   }
   const hasFrontShield = (m.role === 'guardian' || m.role === 'elite') && (m.shieldBreakT || 0) <= 0;
-  if (hasFrontShield && !isBackstab && isAttackFromFront(m, fromX, fromZ)) {
+  if (hasFrontShield && !isBackstab && !opts.ignoreFrontShield && isAttackFromFront(m, fromX, fromZ)) {
     if (isHeavy) {
       m.shieldBreakT = 2.0;
       addFloater(m.x, m.y + m.hitH + 0.7, m.z, '破盾!', '#ffe078', 1.15);
@@ -535,8 +625,33 @@ export function killArpgMonster(m, kind, dx, dz, opts = {}) {
 
   // V1.3：局内击杀不再给经验
 
-  if (G.hero && G.hero.equip.helm && G.hero.equip.helm.legendaryPower === 'vamp') {
-    G.hero.hp = Math.min(G.hero.maxHp, G.hero.hp + Math.round(G.hero.maxHp * 0.06));
+  const h = G.hero;
+  const powers = (h && h.stats && h.stats.powers) || new Set();
+  if (h && powers.has('vamp') && h.equip.helm && h.equip.helm.legendaryPower === 'vamp') {
+    h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.06));
+  }
+  if (h && powers.has('kill_heal')) {
+    h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.10));
+  }
+  if (h && h.stats && h.stats.killStamina > 0) {
+    h.stamina = Math.min(h.maxStamina, (h.stamina || 0) + h.stats.killStamina);
+  }
+  if (h && opts.isBackstab && powers.has('backstab_stam')) {
+    h.stamina = h.maxStamina;
+  }
+  if (h && powers.has('kill_stam_regen') && h.buffs) {
+    h.buffs.killStamRegen = 4.0;
+  }
+  if (h && powers.has('frost_burst') && (m.slowT > 0 || kind === 'frost')) {
+    fxTimed(4, m.x, m.y + 0.1, m.z, 6.0, 6.0, 0.7, 1.9, 3.0, 0.9, 0.4, { ground: true });
+    for (const o of G.mons) {
+      if (o !== m && !o.dead && o.hp > 0 && Math.hypot(o.x - m.x, o.z - m.z) <= 3.0 + o.rad) {
+        o.stunT = Math.max(o.stunT || 0, 2.0);
+        o.slowF = Math.max(o.slowF || 0, 0.7);
+        o.slowT = Math.max(o.slowT || 0, 2.5);
+        addFloater(o.x, o.y + o.hitH + 0.5, o.z, '永冻!', '#8ae6ff', 0.95);
+      }
+    }
   }
 
   if (m.affixes && m.affixes.includes('molten')) {
@@ -584,9 +699,9 @@ export function killArpgMonster(m, kind, dx, dz, opts = {}) {
       lx: m.x, ly: m.y + 0.6, lz: m.z, lseed: rnd() * 9,
     });
   } else {
-    const gold = Math.round(def.gold * (1 + G.level * 0.15));
+    const gold = Math.round(def.gold * (1 + G.level * 0.15) * (1 + ((G.hero && G.hero.stats && G.hero.stats.lootGoldMul) || 0)));
     dropArpgCoins(m.x, m.y + 0.4, m.z, gold, clamp(Math.round(gold / 4), 1, 4));
-    if (rnd() < 0.45) spawnLoot(m.x - 0.3, m.y, m.z - 0.3, rollRandomJunk(G.level));
+    if (rnd() < 0.45) spawnLoot(m.x - 0.3, m.y, m.z - 0.3, rollRandomJunk(G.level, false, G.B && G.B.zoneAt ? G.B.zoneAt(m.x, m.z) : null));
   }
 
   removeArpgMonster(m);

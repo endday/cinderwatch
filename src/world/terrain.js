@@ -322,6 +322,46 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
   // 全局大型遮挡体（密林、乱石堆、巨岩），用于射线视线遮挡与弹道拦截
   const globalOccluders = (lay.covers || []).map(c => ({ x: c.x, z: c.z, r: c.r, kind: c.kind }));
 
+  // 深区边界石墙（仅留三条指定门洞）
+  const deepBorder = (lay && lay.deepBorder) || (mapDef && mapDef.deepBorder) || null;
+  const wallSegments = [];
+  const wallCapsules = [];
+  if (deepBorder && Number.isFinite(deepBorder.z)) {
+    const z0 = deepBorder.z;
+    const r = deepBorder.halfThick || 2.0;
+    const gates = (deepBorder.gates || []).slice().sort((a, b) => a.x - b.x);
+    let cur = -BH;
+    let leftIsGate = false;
+    for (const g of gates) {
+      const x0 = cur, x1 = g.x - g.halfW;
+      if (x1 > x0 + 0.1) {
+        wallSegments.push({ x0, x1, z: z0, halfThick: r, leftIsGate, rightIsGate: true });
+        const ax = leftIsGate ? x0 + r : x0;
+        const bx = x1 - r;
+        if (bx >= ax) wallCapsules.push({ ax, az: z0, bx, bz: z0, r });
+      }
+      cur = g.x + g.halfW;
+      leftIsGate = true;
+    }
+    if (BH > cur + 0.1) {
+      wallSegments.push({ x0: cur, x1: BH, z: z0, halfThick: r, leftIsGate, rightIsGate: false });
+      const ax = leftIsGate ? cur + r : cur;
+      const bx = BH;
+      if (bx >= ax) wallCapsules.push({ ax, az: z0, bx, bz: z0, r });
+    }
+  }
+
+  const isBlockedByWall = (x, z, pad = 0) => {
+    for (let i = 0; i < wallCapsules.length; i++) {
+      const c = wallCapsules[i];
+      const cx = clamp(x, c.ax, c.bx);
+      const dx = x - cx, dz = z - c.az;
+      const rr = c.r + pad;
+      if (dx * dx + dz * dz < rr * rr) return true;
+    }
+    return false;
+  };
+
   // 射线与圆的最近交点距离（未命中返回 maxDist）
   const rayCircleDist = (ox, oz, dx, dz, cx, cz, cr, maxDist) => {
     const fx = ox - cx, fz = oz - cz;
@@ -349,6 +389,36 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     return best;
   };
 
+  // 射线与长水平边界石墙胶囊体的精确交点距离
+  const rayHorizontalCapsuleDist = (ox, oz, dx, dz, cap, maxDist) => {
+    const r = cap.r || 2.0;
+    const cx0 = clamp(ox, cap.ax, cap.bx);
+    const ddx = ox - cx0, ddz = oz - cap.az;
+    if (ddx * ddx + ddz * ddz <= r * r) return maxDist; // 原点在墙体内部时放行
+    let best = rayCircleDist(ox, oz, dx, dz, cap.ax, cap.az, r, maxDist);
+    best = rayCircleDist(ox, oz, dx, dz, cap.bx, cap.bz, r, best);
+    let tminX, tmaxX, tminZ, tmaxZ;
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < cap.ax || ox > cap.bx) return best;
+      tminX = -Infinity; tmaxX = Infinity;
+    } else {
+      const t1 = (cap.ax - ox) / dx, t2 = (cap.bx - ox) / dx;
+      tminX = Math.min(t1, t2); tmaxX = Math.max(t1, t2);
+    }
+    const zMin = cap.az - r, zMax = cap.az + r;
+    if (Math.abs(dz) < 1e-8) {
+      if (oz < zMin || oz > zMax) return best;
+      tminZ = -Infinity; tmaxZ = Infinity;
+    } else {
+      const t1 = (zMin - oz) / dz, t2 = (zMax - oz) / dz;
+      tminZ = Math.min(t1, t2); tmaxZ = Math.max(t1, t2);
+    }
+    const tEnter = Math.max(tminX, tminZ);
+    const tExit = Math.min(tmaxX, tmaxZ);
+    if (tExit >= 0 && tEnter <= tExit && tEnter >= 0 && tEnter < best) best = tEnter;
+    return best;
+  };
+
   const raycastOccluder = (ox, oz, dx, dz, maxDist) => {
     let best = maxDist;
     const oList = (B && B.occluders) || globalOccluders;
@@ -358,6 +428,10 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
       const ex = o.x - ox, ez = o.z - oz;
       if (Math.abs(ex) > best + o.r || Math.abs(ez) > best + o.r) continue;
       best = rayCircleDist(ox, oz, dx, dz, o.x, o.z, o.r, best);
+    }
+    const wCaps = (B && B.wallCapsules) || wallCapsules;
+    for (let i = 0; i < wCaps.length; i++) {
+      best = rayHorizontalCapsuleDist(ox, oz, dx, dz, wCaps[i], best);
     }
     // 兼顾周围已加载区块里的较大墙体与巨石碰撞体
     const rChunks = Math.min(2, Math.ceil(maxDist / CHUNK));
@@ -399,6 +473,7 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
   const B = {
     seed, index, kind, campR: lay.campR || 0, campWalkR: camp ? lay.campR - 1.2 : 0,
     mapId: lay.mapId || null, mapDef: mapDef || null, covers: lay.covers || [],
+    deepBorder, wallSegments, wallCapsules, isBlockedByWall,
     occluders: globalOccluders, zoneAt, raycastOccluder, hasLineOfSight,
     lay, ponds, env, rng, sd, bio, hooks,
     pois: lay.pois, roads: lay.roads, bridges: lay.bridges,
@@ -439,6 +514,12 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
             const ps = ch.colliders.capsules;
             for (let k = 0; k < ps.length; k++) onCapsule(ps[k]);
           }
+        }
+      }
+      if (onCapsule && wallCapsules.length) {
+        for (let i = 0; i < wallCapsules.length; i++) {
+          const c = wallCapsules[i];
+          if (Math.abs(z - c.az) <= c.r + 3 && x >= c.ax - c.r - 3 && x <= c.bx + c.r + 3) onCapsule(c);
         }
       }
     },

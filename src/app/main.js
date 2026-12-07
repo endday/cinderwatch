@@ -75,9 +75,14 @@ function wireEvents() {
   BUS.on('ui:coinFrom', e => { if (e) UI.coinFrom(e.x, e.y, e.z, e.n); });
   BUS.on('ui:closeModals', () => {
     UI.invOpen = false;
+    UI.invMove = null;
+    UI.invConfirm = null;
     UI.forgeOpen = false;
     UI.worldMapOpen = false;
     UI.campTab = null;
+    UI.campConfirm = null;
+    UI.campMissingSlots = null;
+    UI.licenseScroll = 0;
     UI.riftSel = null;
     UI.itemMenu = null;
   });
@@ -340,7 +345,7 @@ export function boot() {
   const inCamp = G.scene === 'camp';
   const B = G.B = inCamp
     ? buildBoard(CAMP.boardSeed, 0, makeBoardHooks(), 'camp')
-    : buildBoard(G.boardSeed++, G.boardIndex++, makeBoardHooks());
+    : buildBoard(G.boardSeed++, G.boardIndex++, makeBoardHooks(), 'raid_fixed', { mapId: 'ashen_edge', tutorial: false });
   R.scene.add(B.group);
   activateBoard(B, true);
   if (inCamp) populateCamp(B);

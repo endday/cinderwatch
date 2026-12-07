@@ -2,7 +2,7 @@
 // 这里只给出清单，真正动手的是界面层（ui/item-menu.js）按 id 调用对应的函数。
 import { G, CAMP } from './state.js';
 import { insuranceCost } from '../data/camp.js';
-import { BAG_CAP, itemDisplayName, salvageValue } from './inventory.js';
+import { isGearSlot, canFitInBag, itemDisplayName, salvageValue } from './inventory.js';
 import { stashFree } from './camp.js';
 
 // target 是 { where: 'equip', slot }、{ where: 'bag' | 'safe', idx, uid } 或 { where: 'stash', uid }。
@@ -42,10 +42,10 @@ export function itemActions(target) {
   if (!r) return null;
   const h = G.hero, it = r.item;
   const inRaid = G.scene === 'raid';
-  const gear = it.slot === 'weapon' || it.slot === 'shield' || it.slot === 'armor' || it.slot === 'helm';
+  const gear = isGearSlot(it.slot);
   const noSafe = !!it.noSafe;
   const questItem = !!it.questItem;
-  const bagFull = !h.bag || h.bag.length >= BAG_CAP;
+  const bagCantFit = !canFitInBag(h.bag, it);
   const safeFull = !h.safe || h.safe.indexOf(null) < 0;
   const list = [];
   const add = (id, label, o = {}) => list.push({
@@ -55,11 +55,12 @@ export function itemActions(target) {
     enabled: o.enabled !== false,
     reason: o.enabled === false ? (o.reason || '') : '',
   });
-  const cur = gear && h.equip ? h.equip[it.slot] : null;
+  const curSlot = target.where === 'equip' && target.slot === 'weapon2' ? 'weapon2' : it.slot;
+  const cur = gear && h.equip ? h.equip[curSlot] : null;
 
   if (target.where === 'equip') {
     if (inRaid) {
-      add('unequip', '卸下到背包', { sub: '放到背包里，阵亡会丢', enabled: !bagFull, reason: '背包已满' });
+      add('unequip', '卸下到背包', { sub: '放到背包里，阵亡会丢', enabled: !bagCantFit, reason: '背包已满' });
       add('safeEquip', '放进保险箱', { sub: '阵亡也能带回，想再穿要先取回', tone: 'safe', enabled: !safeFull, reason: '保险箱已满' });
     } else {
       add('unstash', '放回仓库', { enabled: stashFree() > 0, reason: '仓库已满' });
@@ -74,7 +75,7 @@ export function itemActions(target) {
     add('safe', '放进保险箱', { sub: noSafe ? '任务核心必须活着带出' : '阵亡也能带回', tone: 'safe', enabled: !safeFull && !noSafe, reason: noSafe ? '任务核心不可放入保险箱' : '保险箱已满' });
     if (!questItem) add('salvage', (gear ? '分解' : '卖出') + ' +' + salvageValue(it) + ' 金', { sub: '不可撤销', tone: 'danger' });
   } else if (target.where === 'safe') {
-    add('take', '取回背包', { sub: '取出后阵亡会丢', enabled: !bagFull, reason: '背包已满' });
+    add('take', '取回背包', { sub: '取出后阵亡会丢', enabled: !bagCantFit, reason: '背包已满' });
   } else if (target.where === 'stash') {
     if (it.slot === 'skillbook') add('wear', '学习技能', { sub: '永久学会该技能', tone: 'primary' });
     else if (gear) add('wear', cur ? '换到身上' : '带在身上', { sub: cur ? '换下的留在仓库' : '', tone: 'primary' });

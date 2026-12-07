@@ -51,15 +51,16 @@ export function computeHeroVisionR(h, B) {
       if (f && Math.hypot(h.x - f.x, h.z - f.z) <= 7.0) return 14.5;
     }
   }
-  // 举火把 13.5 米（高于驻守者受光视觉 12 米），摸黑 6 米
-  return (h.torchT || 0) > 0 ? 13.5 : 6.0;
+  // 举火把 13.5 米；摸黑基础 6 米 + 头盔夜行/夜行者兜帽加成
+  if ((h.torchT || 0) > 0) return 13.5;
+  return Math.min(14.5, 6.0 + ((h.stats && h.stats.darkVision) || 0));
 }
 
 export function isHeroInDeepDark(h, B) {
   if (!h || !B || B.kind === 'camp') return false;
   const zone = B.zoneAt ? B.zoneAt(h.x, h.z) : 'green';
   if (zone !== 'red') return false;
-  return computeHeroVisionR(h, B) < 10.0;
+  return !isHeroLit(h, B);
 }
 
 export function isHeroLit(h, B) {

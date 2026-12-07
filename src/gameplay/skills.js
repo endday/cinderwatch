@@ -9,8 +9,10 @@ import { G } from './state.js';
 import { surfaceY, resolveMove } from './physics.js';
 import { hitArpgMonster, breakChestsAround, performHeroMeleeHit } from './combat.js';
 import { addFloater } from './combat-text.js';
-import { consumeBagItem, countBagConsumable } from './inventory.js';
+import { consumeBagItem, countBagConsumable, weaponClassOf, heroSkillMaxCharges } from './inventory.js';
 import { cancelChannel, STAMINA_REGEN_DELAY } from './hero.js';
+
+export { heroSkillMaxCharges };
 
 export function spendStamina(h, cost) {
   if (!h || cost <= 0) return true;
@@ -30,27 +32,35 @@ export function spendStamina(h, cost) {
 export function triggerShove(h, targetMon) {
   if (!h || !targetMon) return false;
   if ((h.shoveCd || 0) > 0) return false;
-  if (h.staminaExhausted || !spendStamina(h, 25)) return false;
+  const free = !!(h.buffs && h.buffs.freeShove);
+  if (!free && (h.staminaExhausted || !spendStamina(h, 25))) return false;
+  if (free) h.buffs.freeShove = false;
   h.shoveCd = 1.2;
   const dx = targetMon.x - h.x, dz = targetMon.z - h.z, d = Math.hypot(dx, dz) || 1;
   const nx = dx / d, nz = dz / d;
   h.yaw = Math.atan2(nx, nz);
   const wDef = (h.stats && h.stats.weaponDef) || WEAPON_TYPES.sword;
-  const dmg = h.stats.dmg * (wDef.dmgScale || 1) * 0.30;
+  const hasCloak = !!(h.stats && h.stats.powers && h.stats.powers.has('shove_stun'));
+  const dmg = h.stats.dmg * (wDef.dmgScale || 1) * 0.30 * (hasCloak ? 3.0 : 1.0);
   // 打断怪正在蓄力的重击前摇
   if (targetMon.teleT > 0 && targetMon.teleKind !== 'explode') {
     targetMon.teleT = 0;
     targetMon.teleKind = null;
     addFloater(targetMon.x, targetMon.y + targetMon.hitH + 0.6, targetMon.z, '打断!', '#ffe078', 1.1);
   }
-  hitArpgMonster(targetMon, dmg, 'blunt', nx * 3.8, nz * 3.8, 0, { shove: true });
-  // 额外直接推开约 4.5 米（受质量轻微修正）
-  const push = 4.5 / Math.max(1, Math.sqrt((targetMon.mass || 1) * 0.5));
-  resolveMove(G.B, targetMon, targetMon.x + nx * push, targetMon.z + nz * push);
+  if (hasCloak) {
+    targetMon.stunT = Math.max(targetMon.stunT || 0, 1.0);
+  }
+  const kbMul = 1 + ((h.stats && h.stats.shoveMul) || 0);
+  hitArpgMonster(targetMon, dmg, 'blunt', nx * 3.8 * kbMul, nz * 3.8 * kbMul, 0, { shove: true });
+  // 额外直接推开约 4.5 米（受质量与铁壁护手修正）
+  const push = (4.5 * kbMul) / Math.max(1, Math.sqrt((targetMon.mass || 1) * 0.5));
+  if (G.B) resolveMove(G.B, targetMon, targetMon.x + nx * push, targetMon.z + nz * push);
   BUS.emit('sfx', { name: 'clash', x: h.x, z: h.z, gain: 0.75, p: 0.4 });
-  BUS.emit('noise', { x: h.x, z: h.z, r: 8, kind: 'shove' });
+  const shoveNoise = Math.max(2, 8 * (1 - ((h.stats && h.stats.noiseRed) || 0)));
+  BUS.emit('noise', { x: h.x, z: h.z, r: shoveNoise, kind: 'shove' });
   fxDust(targetMon.x, targetMon.y + 0.15, targetMon.z, 8, 0.9, { speed: 2.8 });
-  addFloater(h.x, h.y + 1.85, h.z, '推撞', '#d6c6ac', 0.95);
+  addFloater(h.x, h.y + 1.85, h.z, free ? '免费推撞' : '推撞', '#d6c6ac', 0.95);
   return true;
 }
 
@@ -84,64 +94,83 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
   const baseYaw = Math.hypot(dx, dz) > 0.1 ? Math.atan2(dx, dz) : h.yaw;
   h.yaw = baseYaw;
 
-  // 力竭减速（耐力 < 15 攻速 ×0.6）
+  // 力竭减速（耐力 < 15 攻速 ×0.6）+ 近战/远程攻速词条
   const exhaustMul = h.stamina < 15 ? 0.6 : 1.0;
   const frenzyMul = h.buffs.frenzy > 0 ? 1.25 : 1.0;
-  const spdMul = (1 + clamp((h.equip.weapon && h.equip.weapon.spd) || 0, -0.1, 0.15)) * frenzyMul * exhaustMul;
+  const statSpd = style === 'ranged' ? (h.stats.rangedAtkSpd || 0) : (style === 'melee' ? (h.stats.atkSpd || 0) : 0);
+  const spdMul = (1 + clamp(((h.equip.weapon && h.equip.weapon.spd) || 0) + statSpd, -0.1, 0.35)) * frenzyMul * exhaustMul;
+  const noiseScale = 1 - ((h.stats && h.stats.noiseRed) || 0);
+  const powers = (h.stats && h.stats.powers) || new Set();
 
-  // ---- 远程（短弓）----
+  // ---- 远程（短弓 / 重弩）----
   if (style === 'ranged') {
     if (G.scene === 'raid' && !consumeBagItem(h, 'arrow', 1)) {
       BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
       addFloater(h.x, h.y + 1.85, h.z, '箭矢耗尽', '#ff8a7a', 1.0);
       return false;
     }
-    // 散布：蓄力箭 0°；停步 >=0.3s ±1°；潜行 ±3°；移动 ±8°
-    const spreadDeg = charged ? 0 : (h.stillT >= 0.3 ? 1 : (h.stealth ? 3 : 8));
+    // 散布：蓄力箭 0°；停步 >=0.3s ±1°；潜行 ±3°；移动 ±8°（稳固后缀缩小散布）
+    const spreadDeg = (charged ? 0 : (h.stillT >= 0.3 ? 1 : (h.stealth ? 3 : 8))) * (1 - ((h.stats && h.stats.spreadRed) || 0));
     const spreadRad = (spreadDeg * PI / 180) * rr(-1, 1);
     const a = baseYaw + spreadRad;
     const sx = Math.sin(a), sz = Math.cos(a);
-    const range = wDef.reach || 16;
+    const range = (h.stats.reach || wDef.reach || 16) + (h.stats.rangeBonus || 0);
     const projSpd = charged ? 25.0 : 21.0;
-    const dmg = h.stats.dmg * (wDef.dmgScale || 0.9) * (h.buffs.warcry > 0 ? 1.35 : 1.0);
+    const stationaryMul = (powers.has('stationary_ranged') && (h.stillT || 0) >= 1.0) ? 1.25 : 1.0;
+    const isStealthSnipe = powers.has('stealth_snipe') && h.stealth && !h._stealthShotUsed;
+    if (isStealthSnipe) h._stealthShotUsed = true;
+    const dmg = h.stats.dmg * (wDef.dmgScale || 0.9) * (h.buffs.warcry > 0 ? 1.35 : 1.0) * stationaryMul * (isStealthSnipe ? 2.0 : 1.0);
+    const pierceLeft = powers.has('pierce_shield')
+      ? Math.max(99, h.stats.pierce || 0)
+      : ((h.stats.pierce || 0) + (powers.has('set_hawkeye_4') && charged ? 1 : 0));
     G.proj.push({
       friendly: true, kind: 'arrow',
       x: h.x + sx * 0.55, y: h.y + 0.9, z: h.z + sz * 0.55,
       ox: h.x, oz: h.z, maxRange: range,
       vx: sx * projSpd, vz: sz * projSpd,
       dmg, charged, heavy: charged,
+      pierceLeft, hitSet: new Set(),
+      ignoreFrontShield: powers.has('pierce_shield'),
+      farEagle: powers.has('far_eagle'),
       life: (range + 8) / projSpd,
-      col: charged ? [3.4, 2.45, 0.75] : [2.4, 2.1, 1.3],
+      col: isStealthSnipe ? [1.2, 2.0, 3.4] : (charged ? [3.4, 2.45, 0.75] : [2.4, 2.1, 1.3]),
       rad: charged ? 0.36 : 0.28,
     });
     if (charged) {
       fxSparks(h.x + sx * 0.65, h.y + 1.0, h.z + sz * 0.65, 8, 3.8, 3.2, 2.3, 0.7, { size: 0.055, grav: 2, life: 0.45 });
     }
-    h.atkDur = (wDef.interval || 0.75) / Math.max(0.4, spdMul);
+    const rapidMul = powers.has('rapid_xbow') ? 0.60 : 1.0;
+    h.atkDur = ((wDef.interval || 0.75) * rapidMul) / Math.max(0.4, spdMul);
     h.atk = 0;
     h.struck = true; // 投射物已发出，不触发近战挥砍
     h.outOfCombatT = 0;
     BUS.emit('sfx', { name: 'bow', x: h.x, z: h.z, gain: 0.75, p: charged ? 0.9 : 0.6 });
-    BUS.emit('noise', { x: h.x, z: h.z, r: wDef.noise || 16, kind: 'ranged' });
+    const rNoise = isStealthSnipe ? 0 : Math.max(1.5, (wDef.noise || 16) * (powers.has('quiet_shot') ? 0.5 : 1) * noiseScale);
+    if (rNoise > 0) BUS.emit('noise', { x: h.x, z: h.z, r: rNoise, kind: 'ranged' });
     return true;
   }
 
-  // ---- 法杖（普攻法术弹，耗耐力 6，取消法力晶石）----
+  // ---- 法杖 / 魔典（普攻法术弹，耗耐力 6）----
   if (style === 'spell') {
     if (!spendStamina(h, wDef.stamina || 6)) return false;
     const spreadDeg = h.stillT >= 0.3 ? 1 : (h.stealth ? 3 : 6);
     const a = baseYaw + (spreadDeg * PI / 180) * rr(-1, 1);
     const sx = Math.sin(a), sz = Math.cos(a);
-    const range = wDef.reach || 13;
+    const range = (h.stats.reach || wDef.reach || 13) + (h.stats.rangeBonus || 0);
     const elem = (h.equip.weapon && h.equip.weapon.elem) || 'storm';
     const projKind = elem === 'ember' ? 'fire' : (elem === 'frost' ? 'frost' : 'shock');
+    const elemBonus = elem === 'ember' ? (h.stats.fireDmg || 0) : (elem === 'frost' ? (h.stats.frostDmg || 0) : (h.stats.shockDmg || 0));
     const col = elem === 'ember' ? [2.8, 1.1, 0.3] : (elem === 'frost' ? [0.7, 1.9, 2.9] : [0.7, 1.4, 2.9]);
-    const dmg = h.stats.dmg * (wDef.dmgScale || 0.8) * (h.buffs.warcry > 0 ? 1.35 : 1.0);
+    const dmg = h.stats.dmg * (wDef.dmgScale || 0.8) * (1 + (h.stats.spellBoltDmg || 0) + elemBonus) * (h.buffs.warcry > 0 ? 1.35 : 1.0);
     G.proj.push({
       friendly: true, kind: 'spellbolt', dmgKind: projKind,
       x: h.x + sx * 0.55, y: h.y + 0.95, z: h.z + sz * 0.55,
       ox: h.x, oz: h.z, maxRange: range,
       vx: sx * 17.5, vz: sz * 17.5,
+      ricochet: powers.has('spell_ricochet'),
+      emberBurn: powers.has('ember'),
+      frostFreeze: powers.has('frost_freeze'),
+      hitSet: new Set(),
       dmg, life: (range + 6) / 17.5, col, rad: 0.34,
     });
     h.atkDur = (wDef.interval || 0.6) / Math.max(0.4, spdMul);
@@ -149,7 +178,7 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
     h.struck = true;
     h.outOfCombatT = 0;
     BUS.emit('sfx', { name: 'zap', x: h.x, z: h.z, gain: 0.55, p: 0.7 });
-    BUS.emit('noise', { x: h.x, z: h.z, r: wDef.noise || 12, kind: 'spell' });
+    BUS.emit('noise', { x: h.x, z: h.z, r: Math.max(2, (wDef.noise || 12) * noiseScale), kind: 'spell' });
     return true;
   }
 
@@ -161,7 +190,7 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
   h.atk = 0;
   h.struck = false;
   h.outOfCombatT = 0;
-  BUS.emit('noise', { x: h.x, z: h.z, r: charged ? 14 : (wDef.noise || 8), kind: charged ? 'heavy' : 'melee' });
+  BUS.emit('noise', { x: h.x, z: h.z, r: Math.max(2, (charged ? 14 : (wDef.noise || 8)) * noiseScale), kind: charged ? 'heavy' : 'melee' });
   if (!noLunge) {
     h.vx += Math.sin(h.yaw) * (charged ? 4.4 : 2.2);
     h.vz += Math.cos(h.yaw) * (charged ? 4.4 : 2.2);
@@ -190,13 +219,16 @@ export function triggerHeroDodge(dirX, dirZ) {
   h.dodgeDx = dx; h.dodgeDz = dz;
   h.yaw = Math.atan2(dx, dz);
   h.dodgeT = h.dodgeDur;
-  h.invuln = Math.max(h.invuln, 0.34);
-  h.dodgeCd = 0.9 * (h.stats.cdr || 1);
+  h.invuln = Math.max(h.invuln, 0.34 + ((h.stats && h.stats.dodgeInvuln) || 0));
+  h.dodgeCd = 0.9 * (h.stats.cdr || 1) * (1 - ((h.stats && h.stats.dodgeCdRed) || 0));
+  if (h.stats && h.stats.powers && h.stats.powers.has('evasion_crit')) {
+    h.buffs.evasionCrit = 2.0;
+  }
   h.atk = -1;
   h.moveTarget = null;
   h.targetMon = null;
   BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: 0.55, p: 0.9 });
-  BUS.emit('noise', { x: h.x, z: h.z, r: 6, kind: 'dodge' });
+  BUS.emit('noise', { x: h.x, z: h.z, r: Math.max(2, 6 * (1 - ((h.stats && h.stats.noiseRed) || 0))), kind: 'dodge' });
   fxDust(h.x, h.y + 0.1, h.z, 7, 0.8, { speed: 2.5 });
   fxTimed(4, h.x, h.y + 0.08, h.z, 1.8, 1.8, 1.2, 1.3, 1.6, 0.55, 0.25, { ground: true });
   return true;
@@ -208,7 +240,7 @@ export function refillSkillCharges(h) {
   if (!h.skillCharges) h.skillCharges = [0, 0, 0];
   for (let i = 0; i < 3; i++) {
     const sl = h.skillSlots[i];
-    h.skillCharges[i] = sl ? skillMaxCharges(sl.id, sl.rank || 1) : 0;
+    h.skillCharges[i] = sl ? heroSkillMaxCharges(h, sl.id, sl.rank || 1) : 0;
   }
 }
 
@@ -252,6 +284,9 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
   const spellWeaponFactor = (def.type === 'spell' && h.stats.weaponStyle !== 'spell' && slot.id !== 'barrier') ? 0.65 : 1.0;
   const rankDmgMul = (1 + (rank - 1) * 0.18 + (h.stats.skillBonus || 0)) * spellWeaponFactor;
 
+  const aoeMul = 1 + ((h.stats && h.stats.aoeMul) || 0);
+  const powers = (h.stats && h.stats.powers) || new Set();
+
   if (slot.id === 'whirlwind') {
     h.spinT = 0.48;
     h.spinHit1 = false; h.spinHit2 = false; h.spinHit3 = false;
@@ -260,15 +295,24 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
     BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: 0.95, p: 0.2 });
     fxEmbers(h.x, h.y + 0.6, h.z, 16, 0.8);
   } else if (slot.id === 'cleave') {
-    // 巨剑武技：裂地斩（6 米冲击波，220% 斩击伤害并击退）
+    // 巨剑武技：裂地斩（6 米冲击波，220% 斩击伤害并击退；焚烬者留下 4 秒火径）
     h.yaw = Math.atan2(nx, nz);
-    const len = 6.0;
+    const len = 6.0 * aoeMul;
     const dmg = h.stats.dmg * 2.2 * rankDmgMul;
     BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: 1.0, p: 0.15 });
     FX.shake = Math.min(0.9, FX.shake + 0.35);
     for (let k = 1; k <= 4; k++) {
-      const px = h.x + nx * (k * 1.45), pz = h.z + nz * (k * 1.45);
-      fxTimed(4, px, surfaceY(G.B, px, pz) + 0.12, pz, 2.2, 2.2, 2.6, 1.35, 0.4, 0.85, 0.32, { ground: true });
+      const px = h.x + nx * (k * 1.45 * aoeMul), pz = h.z + nz * (k * 1.45 * aoeMul);
+      const py = surfaceY(G.B, px, pz);
+      fxTimed(4, px, py + 0.12, pz, 2.2 * aoeMul, 2.2 * aoeMul, 2.6, 1.35, 0.4, 0.85, 0.32, { ground: true });
+      if (powers.has('ember')) {
+        G.hazards.push({
+          kind: 'heroFirePool',
+          x: px, y: py, z: pz,
+          r: 1.45 * aoeMul, t: 4.0, maxT: 4.0, tick: 0.4,
+          dmg: Math.max(4, Math.round(h.stats.dmg * 0.45 * (1 + (h.stats.fireDmg || 0)))),
+        });
+      }
     }
     for (const m of G.mons) {
       if (m.dead || m.hp <= 0 || m.dying > 0) continue;
@@ -276,36 +320,37 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
       const proj = vx * nx + vz * nz;
       if (proj < -0.5 || proj > len + m.rad) continue;
       const perp = Math.abs(vx * (-nz) + vz * nx);
-      if (perp <= 1.35 + m.rad) {
-        hitArpgMonster(m, dmg, 'sword', nx * 2.2, nz * 2.2, 0, { heavy: true });
+      if (perp <= 1.35 * aoeMul + m.rad) {
+        hitArpgMonster(m, dmg, powers.has('ember') ? 'fire' : 'sword', nx * 2.2, nz * 2.2, 0, { heavy: true });
       }
     }
-    breakChestsAround(h.x + nx * 3, h.z + nz * 3, 2.5);
+    breakChestsAround(h.x + nx * 3, h.z + nz * 3, 2.5 * aoeMul);
   } else if (slot.id === 'skullcrush') {
     // 战锤武技：碎骨重击（250% 伤害，眩晕 1.5s 并破盾）
     h.yaw = Math.atan2(nx, nz);
     const dmg = h.stats.dmg * 2.5 * rankDmgMul;
     const cx = h.x + nx * 1.6, cz = h.z + nz * 1.6;
+    const r = 2.4 * aoeMul;
     BUS.emit('sfx', { name: 'hammer', x: cx, z: cz, gain: 1.0, p: 0.25 });
     FX.shake = Math.min(1.0, FX.shake + 0.45);
-    fxTimed(4, cx, surfaceY(G.B, cx, cz) + 0.1, cz, 4.4, 4.4, 2.5, 1.85, 0.5, 0.9, 0.4, { ground: true });
+    fxTimed(4, cx, surfaceY(G.B, cx, cz) + 0.1, cz, r * 1.85, r * 1.85, 2.5, 1.85, 0.5, 0.9, 0.4, { ground: true });
     fxDust(cx, h.y + 0.1, cz, 12, 1.3, { speed: 3.0 });
     for (const m of G.mons) {
       if (m.dead || m.hp <= 0 || m.dying > 0) continue;
-      if (Math.hypot(m.x - cx, m.z - cz) <= 2.4 + m.rad) {
+      if (Math.hypot(m.x - cx, m.z - cz) <= r + m.rad) {
         m.stunT = Math.max(m.stunT || 0, 1.5);
         m.shieldBreakT = Math.max(m.shieldBreakT || 0, 2.5);
         if (m.teleT > 0 && m.teleKind !== 'explode') { m.teleT = 0; m.teleKind = null; }
         hitArpgMonster(m, dmg, 'blunt', nx * 2.0, nz * 2.0, 0, { heavy: true });
       }
     }
-    breakChestsAround(cx, cz, 2.4);
+    breakChestsAround(cx, cz, r);
   } else if (slot.id === 'arrowrain') {
     // 短弓武技：箭雨（指针处 3.5m 落 7 支箭，各 70%）
     h.yaw = Math.atan2(nx, nz);
     const tx = clamp(aimX, -BH + 2, BH - 2), tz = clamp(aimZ, -BH + 2, BH - 2);
     const ty = surfaceY(G.B, tx, tz);
-    const r = 3.5;
+    const r = 3.5 * aoeMul;
     const nArrows = 6 + rank;
     const dmg = h.stats.dmg * 0.70 * rankDmgMul;
     BUS.emit('sfx', { name: 'bow', x: tx, z: tz, gain: 0.95, p: 0.65 });
@@ -347,11 +392,12 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
     fxTimed(4, h.x, h.y + 0.1, h.z, 3.6, 3.6, 0.6, 1.9, 2.9, 0.9, 0.45, { ground: true });
     addFloater(h.x, h.y + 1.9, h.z, '屏障 +' + absorb, '#80e0ff', 1.15);
   } else if (slot.id === 'storm') {
-    const range = 10.5;
+    const range = 10.5 * aoeMul;
+    const maxTargets = 4 + rank + (powers.has('set_storm_4') ? 2 : 0);
     const targets = G.mons
       .filter(m => !m.dead && m.hp > 0 && Math.hypot(m.x - h.x, m.z - h.z) < range && (!G.B || !G.B.hasLineOfSight || G.B.hasLineOfSight(h.x, h.z, m.x, m.z)))
       .sort((a, b) => dist2(a.x, a.z, h.x, h.z) - dist2(b.x, b.z, h.x, h.z))
-      .slice(0, 4 + rank);
+      .slice(0, maxTargets);
     BUS.emit('sfx', { name: 'zap', x: h.x, z: h.z, gain: 1.0, p: 0.5 });
     lightFlash(h.x, h.y + 1.4, h.z, 0x80c8ff, 440, 0.35, 18);
     fxTimed(4, h.x, h.y + 0.1, h.z, 7.2, 7.2, 0.55, 1.1, 2.5, 0.85, 0.42, { ground: true });
@@ -383,10 +429,10 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
       x: h.x + nx * 0.6, y: h.y + 0.85, z: h.z + nz * 0.6,
       vx: nx * 14.5, vz: nz * 14.5,
       dmg: h.stats.dmg * (3.0 + h.stats.fireDmg) * rankDmgMul,
-      splash: 3.2 + rank * 0.35, life: 1.15, col: [2.8, 1.15, 0.25], rad: 0.48,
+      splash: (3.2 + rank * 0.35) * aoeMul, life: 1.15, col: [2.8, 1.15, 0.25], rad: 0.48,
     });
   } else if (slot.id === 'frostnova') {
-    const r = 4.5 + rank * 0.40;
+    const r = (4.5 + rank * 0.40) * aoeMul;
     BUS.emit('sfx', { name: 'splash', x: h.x, z: h.z, gain: 0.95, p: 0.2 });
     BUS.emit('sfx', { name: 'zap', x: h.x, z: h.z, gain: 0.55, p: 0.9 });
     lightFlash(h.x, h.y + 1.3, h.z, 0x8ad8ff, 480, 0.45, 22);
@@ -459,7 +505,7 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
     G.meteors.push({
       x: tx, y: ty, z: tz,
       t: 0.65, maxT: 0.65,
-      r: 4.0 + rank * 0.38,
+      r: (4.0 + rank * 0.38) * aoeMul,
       dmg: h.stats.dmg * (4.0 + h.stats.fireDmg) * rankDmgMul,
     });
   }
@@ -475,10 +521,11 @@ export function useHealthPotion() {
     BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
     return false;
   }
+  const dur = Math.max(0.25, (CONSUMABLES.potion.channel || 1.2) * (1 - ((h.stats && h.stats.potionSpd) || 0)));
   G.channel = {
     kind: 'potion',
     t: 0,
-    dur: CONSUMABLES.potion.channel || 1.2,
+    dur,
     target: null,
     label: '饮用药水',
     noiseR: 3,
@@ -488,7 +535,7 @@ export function useHealthPotion() {
   return true;
 }
 
-// 点燃火把（快捷栏 T）：消耗 1 支火把，持续 90 秒
+// 点燃火把（快捷栏 T）：消耗 1 支火把，持续时间受火把续航词条加成
 export function useTorch() {
   const h = G.hero;
   if (!h || h.dead || G.phase !== 'play') return false;
@@ -497,10 +544,11 @@ export function useTorch() {
     addFloater(h.x, h.y + 1.85, h.z, '没有火把', '#ffaa66', 0.95);
     return false;
   }
-  h.torchT = CONSUMABLES.torch.duration || 90;
+  const dur = Math.round((CONSUMABLES.torch.duration || 90) * (1 + ((h.stats && h.stats.torchDurMul) || 0)));
+  h.torchT = dur;
   h.torch = true;
   BUS.emit('sfx', { name: 'ignite', x: h.x, z: h.z, gain: 0.75, p: 0.5 });
-  addFloater(h.x, h.y + 1.85, h.z, '点燃火把（90秒）', '#ffb860', 1.05);
+  addFloater(h.x, h.y + 1.85, h.z, '点燃火把（' + dur + '秒）', '#ffb860', 1.05);
   return true;
 }
 
@@ -510,6 +558,8 @@ export function useHotbarSlot(idx) {
   const cid = (h.hotbar && h.hotbar[idx]) || (idx === 0 ? 'potion' : idx === 1 ? 'torch' : 'arrow');
   if (cid === 'potion') return useHealthPotion();
   if (cid === 'torch') return useTorch();
-  addFloater(h.x, h.y + 1.85, h.z, '箭矢剩余 ' + countBagConsumable(h, 'arrow'), '#9ef2b8', 0.9);
+  const arrows = countBagConsumable(h, 'arrow');
+  const hasBow = !!((h.equip && h.equip.weapon && weaponClassOf(h.equip.weapon) === 'bow') || (h.equip && h.equip.weapon2 && weaponClassOf(h.equip.weapon2) === 'bow'));
+  addFloater(h.x, h.y + 1.85, h.z, hasBow ? ('箭矢剩余 ' + arrows) : ('箭矢 ×' + arrows + '（需先装备短弓或重弩）'), hasBow ? '#9ef2b8' : '#ffd27a', 0.95);
   return false;
 }

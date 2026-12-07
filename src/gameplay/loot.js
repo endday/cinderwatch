@@ -31,7 +31,7 @@ export function initArpgKits() {
     S.box(0.12, 0.32, 0.58, 0, 0.28, 0, COL.gold, { l: L_METAL, rough: 0.32, emis: 0.2 });
     S.box(0.82, 0.08, 0.08, 0, 0.32, 0.26, COL.ironL, { l: L_METAL });
     S.box(0.82, 0.08, 0.08, 0, 0.32, -0.26, COL.ironL, { l: L_METAL });
-  }, 24, { rad: 0.42 });
+  }, 64, { rad: 0.42 });
 
   KIT.shrine = new PartBatch(S => {
     S.cyl(0.68, 0.24, 0, 0.12, 0, COL.stoneD, { n: 8, l: L_MASON });
@@ -58,7 +58,7 @@ export function spawnLoot(x, y, z, item) {
     vx: Math.cos(ang) * spd, vy: rr(4.2, 6.2), vz: Math.sin(ang) * spd,
     rest: false, age: 0, spin: rnd() * TAU,
     alive: true,
-    lI: item.rarity === 'legendary' ? 42 : item.rarity === 'rare' ? 24 : 0,
+    lI: item.rarity === 'legendary' ? 42 : item.rarity === 'set' ? 28 : item.rarity === 'rare' ? 24 : 0,
     lCol: RARITY[item.rarity].hex,
     lx: x, ly: y + 1.0, lz: z, lseed: rnd() * 9,
   };
@@ -68,6 +68,9 @@ export function spawnLoot(x, y, z, item) {
     lightFlash(x, y + 1.5, z, 0xff8a30, 360, 0.7, 18);
     fxEmbers(x, y + 0.4, z, 28, 0.6, 1.0, 0.45, 0.12);
     BUS.emit('ui:banner', { title: '暗金掉落 · ' + item.name, dur: 2.6, danger: false });
+  } else if (item.rarity === 'set') {
+    BUS.emit('sfx', { name: 'coin', x, z, gain: 0.85, p: 0.9 });
+    fxSparks(x, y + 0.3, z, 12, 3.8, 0.6, 2.4, 1.0, { size: 0.065 });
   } else if (item.rarity === 'rare') {
     BUS.emit('sfx', { name: 'coin', x, z, gain: 0.85, p: 0.9 });
     fxSparks(x, y + 0.3, z, 10, 3.5, 2.6, 2.0, 0.5, { size: 0.06 });
@@ -132,7 +135,7 @@ export function updateAndDrawLoot(dt) {
     const bob = Math.sin(G.t * 3.4 + d.spin) * 0.08;
     _lq.setFromAxisAngle(_lyAxis, G.t * 2.0 + d.spin);
     _lm.compose(_lv.set(d.x, d.y + 0.14 + bob, d.z), _lq, _ls.set(1.1, 1.1, 1.1));
-    if (d.item.rarity === 'legendary' || d.item.rarity === 'rare') {
+    if (d.item.rarity === 'legendary' || d.item.rarity === 'rare' || d.item.rarity === 'set') {
       KIT.lootChest.put(_lm, 0.25 + 0.2 * Math.sin(G.t * 6 + d.spin), rar.tint);
     } else {
       KIT.lootGem.put(_lm, 0.2, rar.tint);

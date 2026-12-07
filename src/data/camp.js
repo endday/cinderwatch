@@ -41,43 +41,91 @@ export const safeCapOf = up => 2 + ((up && up.secure) || 0);
 export const potionsOf = up => 3 + ((up && up.potions) || 0);
 export const sellMultOf = (up, lvl = 1) => 1 + 0.1 * ((up && up.trader) || 0) + pioneerSellBonusOf(lvl);
 
-// 材料与高价值杂物：不能穿，用来卖钱，带出去才算你的。
+// 材料与高价值杂物（共 52 种：原 10 种 + D&D SRD 5.1 换算 42 种）：不能穿，卖钱用，带多样占位大小形成单格收益博弈。
 export const JUNK = [
-  { id: 'shard', name: '灰烬残片', value: 12, minFloor: 0 },
-  { id: 'bone', name: '古旧骸骨', value: 16, minFloor: 0 },
-  { id: 'ore', name: '黯铁矿粒', value: 24, minFloor: 0 },
-  { id: 'talisman', name: '破损护符', value: 42, minFloor: 0 },
-  { id: 'oldCoin', name: '先王钱币', value: 65, minFloor: 0 },
-  { id: 'gem', name: '幽蓝晶石', value: 110, minFloor: 0 },
-  { id: 'heart', name: '裂隙之心', value: 180, minFloor: 0 },
-  // V1.3 高价值纯卖钱杂物（制造"背包满了丢什么"取舍）
-  { id: 'watch', name: '旧王怀表', value: 120, minFloor: 0, valuable: true },
-  { id: 'goblet', name: '鎏金圣杯', value: 260, minFloor: 0, valuable: true },
-  { id: 'antique', name: '灰烬古董匣', value: 480, minFloor: 0, valuable: true },
+  // ---- 原创基础材料与 3 种高价杂物（保留前 10 项 id/数值/占格兼容旧单测与存档） ----
+  { id: 'shard',    name: '灰烬残片',   value: 12,  minFloor: 0, grid: [1, 1], category: 'material', zone: 'green', source: 'original' },
+  { id: 'bone',     name: '古旧骸骨',   value: 16,  minFloor: 0, grid: [1, 1], category: 'material', zone: 'green', source: 'original' },
+  { id: 'ore',      name: '黯铁矿粒',   value: 24,  minFloor: 0, grid: [1, 1], category: 'material', zone: 'green', source: 'original' },
+  { id: 'talisman', name: '破损护符',   value: 42,  minFloor: 0, grid: [1, 1], category: 'material', zone: 'yellow', source: 'original' },
+  { id: 'oldCoin',  name: '先王钱币',   value: 65,  minFloor: 0, grid: [1, 1], category: 'material', zone: 'yellow', source: 'original' },
+  { id: 'gem',      name: '幽蓝晶石',   value: 110, minFloor: 0, grid: [1, 1], category: 'gem',      zone: 'red', source: 'original' },
+  { id: 'heart',    name: '裂隙之心',   value: 180, minFloor: 0, grid: [1, 2], category: 'relic',    zone: 'red', source: 'original' },
+  { id: 'watch',    name: '旧王怀表',   value: 120, minFloor: 0, grid: [1, 1], valuable: true, category: 'art',   zone: 'yellow', source: 'original' },
+  { id: 'goblet',   name: '鎏金圣杯',   value: 260, minFloor: 0, grid: [1, 2], valuable: true, category: 'art',   zone: 'red', source: 'original' },
+  { id: 'antique',  name: '灰烬古董匣', value: 480, minFloor: 0, grid: [2, 2], valuable: true, category: 'relic', zone: 'red', source: 'original' },
+
+  // ---- D&D SRD 5.1 (CC-BY 4.0) 换算：外围常见器物 (14) ----
+  { id: 'srd_candle',    name: '祭坛残烛',   value: 14, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'candle' },
+  { id: 'srd_whetstone', name: '粗磨刀石',   value: 15, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'whetstone' },
+  { id: 'srd_piton',     name: '岩钉',       value: 18, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'piton' },
+  { id: 'srd_tankard',   name: '锡制酒壶',   value: 20, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'flask-or-tankard' },
+  { id: 'srd_oil',       name: '圣殿灯油',   value: 22, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'oil-flask' },
+  { id: 'srd_parchment', name: '古旧羊皮卷', value: 24, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'parchment-one-sheet' },
+  { id: 'srd_wax',       name: '骑士火漆',   value: 25, minFloor: 0, grid: [1, 1], category: 'gear', zone: 'green', source: 'srd', srcRef: 'sealing-wax' },
+  { id: 'srd_quiver',    name: '皮制箭袋',   value: 32, minFloor: 0, grid: [1, 2], category: 'gear', zone: 'green', source: 'srd', srcRef: 'quiver' },
+  { id: 'srd_rope',      name: '麻编登山绳', value: 34, minFloor: 0, grid: [2, 2], category: 'gear', zone: 'green', source: 'srd', srcRef: 'rope-hempen-50-feet' },
+  { id: 'srd_crowbar',   name: '撬锁铁棍',   value: 42, minFloor: 0, grid: [1, 3], category: 'gear', zone: 'green', source: 'srd', srcRef: 'crowbar' },
+  { id: 'srd_shovel',    name: '掘墓铁锹',   value: 44, minFloor: 0, grid: [1, 3], category: 'gear', zone: 'green', source: 'srd', srcRef: 'shovel' },
+  { id: 'srd_hook',      name: '飞爪铁钩',   value: 46, minFloor: 0, grid: [1, 2], category: 'gear', zone: 'green', source: 'srd', srcRef: 'grappling-hook' },
+  { id: 'srd_sledge',    name: '破门大锤',   value: 48, minFloor: 0, grid: [2, 2], category: 'gear', zone: 'green', source: 'srd', srcRef: 'hammer-sledge' },
+  { id: 'srd_chain',     name: '淬铁锁链',   value: 58, minFloor: 0, grid: [2, 2], category: 'gear', zone: 'green', source: 'srd', srcRef: 'chain-10-feet' },
+
+  // ---- D&D SRD 5.1 换算：腹地高价值古董、乐器与匠具 (21) ----
+  { id: 'srd_trap',      name: '锯齿捕兽夹',   value: 62,  minFloor: 0, grid: [2, 2], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'hunting-trap' },
+  { id: 'srd_emblem',    name: '圣堂鎏金徽',   value: 68,  minFloor: 0, grid: [1, 1], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'emblem' },
+  { id: 'srd_lantern',   name: '铜制牛眼提灯', value: 76,  minFloor: 0, grid: [1, 2], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'lantern-bullseye' },
+  { id: 'srd_crystal',   name: '施法棱晶',     value: 82,  minFloor: 0, grid: [1, 1], valuable: true, category: 'gem',   zone: 'yellow', source: 'srd', srcRef: 'crystal' },
+  { id: 'srd_finecloth', name: '贵族丝绸礼袍', value: 88,  minFloor: 0, grid: [2, 2], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'clothes-fine' },
+  { id: 'srd_horn',      name: '青铜号角',     value: 92,  minFloor: 0, grid: [2, 1], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'horn' },
+  { id: 'srd_reliquary', name: '银嵌圣骨匣',   value: 95,  minFloor: 0, grid: [1, 2], valuable: true, category: 'relic', zone: 'yellow', source: 'srd', srcRef: 'reliquary' },
+  { id: 'srd_orb',       name: '占星玻璃球',   value: 108, minFloor: 0, grid: [2, 2], valuable: true, category: 'relic', zone: 'yellow', source: 'srd', srcRef: 'orb' },
+  { id: 'srd_acid',      name: '炼金蚀酸瓶',   value: 108, minFloor: 0, grid: [1, 1], valuable: true, category: 'material', zone: 'yellow', source: 'srd', srcRef: 'acid-vial' },
+  { id: 'srd_holywater', name: '圣殿净水瓶',   value: 112, minFloor: 0, grid: [1, 1], valuable: true, category: 'relic', zone: 'yellow', source: 'srd', srcRef: 'holy-water-flask' },
+  { id: 'srd_hourglass', name: '金砂计时漏',   value: 118, minFloor: 0, grid: [1, 2], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'hourglass' },
+  { id: 'srd_pouch',     name: '施法材料囊',   value: 122, minFloor: 0, grid: [1, 2], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'component-pouch' },
+  { id: 'srd_sextant',   name: '古海图六分仪', value: 126, minFloor: 0, grid: [2, 1], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'navigators-tools' },
+  { id: 'srd_lockpicks', name: '精钢开锁器组', value: 132, minFloor: 0, grid: [2, 1], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'thieves-tools' },
+  { id: 'srd_jeweler',   name: '珠宝匠精雕钳', value: 135, minFloor: 0, grid: [2, 1], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'jewelers-tools' },
+  { id: 'srd_alchfire',  name: '炼金烈火瓶',   value: 145, minFloor: 0, grid: [1, 1], valuable: true, category: 'material', zone: 'yellow', source: 'srd', srcRef: 'alchemists-fire-flask' },
+  { id: 'srd_alchkit',   name: '炼金蒸馏器',   value: 165, minFloor: 0, grid: [2, 2], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'alchemists-supplies' },
+  { id: 'srd_lyre',      name: '象牙竖琴',     value: 168, minFloor: 0, grid: [1, 2], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'lyre' },
+  { id: 'srd_poisonkit', name: '黑市毒药匣',   value: 172, minFloor: 0, grid: [2, 2], valuable: true, category: 'gear',  zone: 'yellow', source: 'srd', srcRef: 'poisoners-kit' },
+  { id: 'srd_loupe',     name: '水晶放大镜',   value: 188, minFloor: 0, grid: [1, 1], valuable: true, category: 'gem',   zone: 'yellow', source: 'srd', srcRef: 'magnifying-glass' },
+  { id: 'srd_lute',      name: '古雅鲁特琴',   value: 210, minFloor: 0, grid: [2, 3], valuable: true, category: 'art',   zone: 'yellow', source: 'srd', srcRef: 'lute' },
+
+  // ---- D&D SRD 5.1 换算：深区珍宝、宝石与秘宝 (7) ----
+  { id: 'srd_tinker',    name: '发条精密工具匣', value: 220, minFloor: 0, grid: [2, 2], valuable: true, category: 'art',   zone: 'red', source: 'srd', srcRef: 'tinkers-tools' },
+  { id: 'srd_spellbook', name: '残破奥术法典',   value: 240, minFloor: 0, grid: [1, 2], valuable: true, category: 'relic', zone: 'red', source: 'srd', srcRef: 'spellbook' },
+  { id: 'srd_luckstone', name: '幸运玛瑙符石',   value: 340, minFloor: 0, grid: [1, 1], valuable: true, category: 'gem',   zone: 'red', source: 'srd', srcRef: 'stone-of-good-luck-luckstone' },
+  { id: 'srd_pearl',     name: '盈能白珍珠',     value: 390, minFloor: 0, grid: [1, 1], valuable: true, category: 'gem',   zone: 'red', source: 'srd', srcRef: 'pearl-of-power' },
+  { id: 'srd_spyglass',  name: '秘银单筒望远镜', value: 420, minFloor: 0, grid: [2, 1], valuable: true, category: 'art',   zone: 'red', source: 'srd', srcRef: 'spyglass' },
+  { id: 'srd_elemgem',   name: '元素封印宝玉',   value: 450, minFloor: 0, grid: [1, 1], valuable: true, category: 'gem',   zone: 'red', source: 'srd', srcRef: 'elemental-gem' },
+  { id: 'srd_cball',     name: '预言水晶球',     value: 580, minFloor: 0, grid: [2, 2], valuable: true, category: 'relic', zone: 'red', source: 'srd', srcRef: 'crystal-ball' },
 ];
 
 export const junkRarity = value => (value >= 180 ? 'legendary' : value >= 60 ? 'rare' : value >= 22 ? 'magic' : 'common');
 
 // 裂隙钥匙：带着它才能用钥匙裂隙撤离，用掉就没了；带回营地也能卖。
-export const RIFT_KEY = { id: 'riftKey', name: '裂隙钥匙', value: 250 };
+export const RIFT_KEY = { id: 'riftKey', name: '裂隙钥匙', value: 250, grid: [1, 1] };
 
 // 首领核心：任务物品，不可出售、不可拆解、不可放进保险箱（防自杀撤离逃课）
-export const BOSS_CORE = { id: 'bossCore', name: '首领核心', value: 300, noSafe: true, questItem: true };
+export const BOSS_CORE = { id: 'bossCore', name: '首领核心', value: 300, noSafe: true, questItem: true, grid: [2, 2] };
 
-// 可开的容器（含读条时长 channel，以及新增的警报保险箱 safe）。
+// 可开的容器（含读条时长 channel，以及新增的警报保险箱 safe）；gearRarity 保持 3 项和为 1.0，套装由 setChance 独立抽取。
 export const CONTAINERS = {
-  crate:  { name: '补给木箱',   channel: 1.2, tint: [0.95, 0.8, 0.6],  glow: 0.10, gold: [10, 30],  junk: [1, 2], gear: 0.0,  gearRarity: [0.65, 0.35, 0.0],  key: 0,    consumable: 0.40, skillBook: 0 },
-  bones:  { name: '封存骨匣',   channel: 1.5, tint: [1.15, 1.1, 1.0],  glow: 0.08, gold: [15, 40],  junk: [1, 3], gear: 0.25, gearRarity: [0.60, 0.35, 0.05], key: 0.02, consumable: 0.15, skillBook: 0 },
-  coffin: { name: '殉葬宝匣',   channel: 2.0, tint: [0.8, 0.65, 1.05], glow: 0.16, gold: [30, 80],  junk: [1, 2], gear: 0.60, gearRarity: [0.40, 0.50, 0.10], key: 0.06, consumable: 0.20, skillBook: 0.03 },
-  relic:  { name: '圣物匣',     channel: 2.0, tint: [1.5, 1.25, 0.55], glow: 0.26, gold: [60, 150], junk: [1, 3], gear: 1.0,  gearRarity: [0.0,  0.60, 0.40], key: 0.20, consumable: 0,    skillBook: 0.08 },
-  safe:   { name: '警报保险箱', channel: 6.0, alarm: 40, tint: [2.0, 0.65, 0.35], glow: 0.34, gold: [200, 450], junk: [2, 3], gear: 1.0, gearRarity: [0.0, 0.0, 1.0], bonusRares: 2, key: 0.50, consumable: 1.0, skillBook: 0.15 },
+  crate:  { name: '补给木箱',   channel: 1.2, tint: [0.95, 0.8, 0.6],  glow: 0.10, gold: [10, 30],  junk: [1, 2], gear: 0.0,  gearRarity: [0.65, 0.35, 0.0],  setChance: 0.0,  key: 0,    consumable: 0.40, skillBook: 0 },
+  bones:  { name: '封存骨匣',   channel: 1.5, tint: [1.15, 1.1, 1.0],  glow: 0.08, gold: [15, 40],  junk: [1, 3], gear: 0.25, gearRarity: [0.60, 0.35, 0.05], setChance: 0.0,  key: 0.02, consumable: 0.15, skillBook: 0 },
+  coffin: { name: '殉葬宝匣',   channel: 2.0, tint: [0.8, 0.65, 1.05], glow: 0.16, gold: [30, 80],  junk: [1, 2], gear: 0.60, gearRarity: [0.40, 0.50, 0.10], setChance: 0.14, key: 0.06, consumable: 0.20, skillBook: 0.03 },
+  relic:  { name: '圣物匣',     channel: 2.0, tint: [1.5, 1.25, 0.55], glow: 0.26, gold: [60, 150], junk: [1, 3], gear: 1.0,  gearRarity: [0.0,  0.60, 0.40], setChance: 0.22, key: 0.20, consumable: 0,    skillBook: 0.08 },
+  safe:   { name: '警报保险箱', channel: 6.0, alarm: 40, tint: [2.0, 0.65, 0.35], glow: 0.34, gold: [200, 450], junk: [2, 3], gear: 1.0, gearRarity: [0.0, 0.0, 1.0], setChance: 0.30, bonusRares: 2, key: 0.50, consumable: 1.0, skillBook: 0.15 },
 };
 
 // 每种地标旁放什么容器。
 export const POI_CONTAINERS = {
   arena: ['relic', 'coffin', 'coffin'],
   cathedral: ['relic', 'coffin', 'crate'],
-  courtyard: ['coffin', 'coffin', 'crate'],
+  courtyard: ['bones', 'crate', 'crate'],
   graveyard: ['coffin', 'bones', 'bones'],
   ruinTower: ['coffin', 'crate', 'bones'],
   cave: ['bones', 'bones', 'crate'],

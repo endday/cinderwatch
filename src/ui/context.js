@@ -2,7 +2,7 @@ import * as THREE from '../core/three.js';
 import { clamp, rnd, rr, HASH } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { SKILLS } from '../data/skills.js';
-import { RARITY, SHRINE_TYPES } from '../data/items.js';
+import { RARITY, SHRINE_TYPES, EQUIP_SLOTS } from '../data/items.js';
 import { BH } from '../world/constants.js';
 import { CAM } from '../render/camera.js';
 import { R, clientToGame, resizeRenderer } from '../render/post.js';
@@ -11,7 +11,10 @@ import { fogLiveAt } from '../gameplay/fog.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { breakChestsAround } from '../gameplay/combat.js';
 import { castSkillSlot } from '../gameplay/skills.js';
-import { equipItem, salvageItem, salvageLowRarity, pickupGroundLoot, itemDisplayName } from '../gameplay/inventory.js';
+import {
+  equipItem, salvageItem, salvageLowRarity, pickupGroundLoot, itemDisplayName, isGearSlot,
+  isLowSalvageable, itemBaseSize, moveBagItem, rotateBagItem, syncBagGrid, weaponClassOf,
+} from '../gameplay/inventory.js';
 import { activateShrine } from '../gameplay/loot.js';
 import { nearestContainer, beginOpenContainer, nearestCorpse, beginLootCorpse } from '../gameplay/containers.js';
 import { riftOptions } from '../gameplay/raid.js';
@@ -45,6 +48,8 @@ export const U = {
   invTab: 'gear',
   invSel: null,
   invConfirm: null,
+  invMove: null,
+  _bagGrid: null,
   hoverMon: null,
   manaDeny: 0,
   hurt: 0,
@@ -81,9 +86,13 @@ export const U = {
   // 右键菜单：{ where, slot 或 idx, uid, x, y }。能做什么见 gameplay/item-actions.js，画法见 ui/item-menu.js
   itemMenu: null,
   // 搜打撤界面状态
-  campTab: null,        // 营地里打开的面板：null | 'stash' | 'upgrade'
+  campTab: null,        // 营地里打开的面板：null | 'stash' | 'bounty' | 'upgrade' | 'license'
   campSel: null,        // 仓库面板里选中的东西
   campScroll: 0,        // 仓库列表滚到了第几行
+  campFilter: 'all',    // 仓库过滤：all | weapon | defense | accessory | high | junk | supply
+  campConfirm: null,    // 仓库二次确认（如一键卖杂物）
+  campMissingSlots: null, // 一键复原时缺失部位提醒
+  licenseScroll: 0,     // 许可声明滚动行数
   riftSel: null,        // 站在裂隙旁按 E 后选中的裂隙 { kind, idx }
 
   _hpOrb: null,
@@ -309,14 +318,18 @@ export function validateInvState(h) {
   if (!U.invSel) {
     if (h.bag && h.bag.length > 0) U.invSel = { kind: 'bag', idx: 0, uid: h.bag[0].uid };
     else {
-      const slots = ['weapon', 'shield', 'armor', 'helm'];
-      const firstEq = slots.find(s => h.equip && h.equip[s]) || 'weapon';
+      const firstEq = EQUIP_SLOTS.find(s => h.equip && h.equip[s]) || 'weapon';
       U.invSel = { kind: 'equip', slot: firstEq };
     }
   }
+  if (U.invMove && h.bag) {
+    const mvIdx = h.bag.findIndex(x => x && x.uid === U.invMove.uid);
+    if (mvIdx < 0) U.invMove = null;
+    else U.invMove.idx = mvIdx;
+  }
   if (U.invConfirm) {
     if (U.invConfirm.action === 'salvageLow') {
-      const hasLow = h.bag && h.bag.some(x => x && (x.rarity === 'common' || x.rarity === 'magic'));
+      const hasLow = h.bag && h.bag.some(x => isLowSalvageable(x));
       if (!hasLow) U.invConfirm = null;
     } else {
       const idx = U.invConfirm.bagIdx;
@@ -324,6 +337,127 @@ export function validateInvState(h) {
       if (!it || it.uid !== U.invConfirm.uid) U.invConfirm = null;
     }
   }
+}
+
+export function itemIconName(it) {
+  if (!it) return 'bag';
+  if (it.slot === 'junk') {
+    if (it.junk === 'bone') return 'skull';
+    if (it.junk === 'gem' || it.junk === 'heart' || it.junk === 'antique') return 'gem';
+    if (it.junk === 'riftKey') return 'shrine';
+    if (it.junk === 'talisman') return 'skShield';
+    if (it.junk === 'shard' || it.junk === 'ore') return 'forge';
+    return 'coin';
+  }
+  if (it.slot === 'consumable') {
+    if (it.cid === 'potion') return 'skPotion';
+    if (it.cid === 'torch') return 'flame';
+    return 'skFan';
+  }
+  if (it.slot === 'skillbook') return 'book';
+  if (it.slot === 'quest') return 'star';
+  if (it.slot === 'weapon') {
+    if (it.subClass === 'tome') return 'book';
+    if (it.subClass === 'crossbow') return 'skFan';
+    const wc = weaponClassOf(it);
+    if (wc === 'bow') return 'skFan';
+    if (wc === 'staff') return it.elem === 'ember' ? 'skFire' : 'skBolt';
+    if (wc === 'hammer' || wc === 'frostmace') return 'skHammer';
+    if (wc === 'greatsword') return 'skWhirl';
+    return 'skSword';
+  }
+  if (it.slot === 'shield') return 'skShield';
+  if (it.slot === 'armor') return 'armor';
+  if (it.slot === 'helm') return 'helm';
+  if (it.slot === 'gloves') return 'gloves';
+  if (it.slot === 'boots') return 'boots';
+  if (it.slot === 'belt') return 'belt';
+  if (it.slot === 'amulet') return 'amulet';
+  if (it.slot === 'ring') return 'ring';
+  return 'bag';
+}
+
+export function itemCellLabel(it, colsSpan = 1) {
+  if (!it) return '';
+  const nm = String(it.name || '');
+  if (colsSpan >= 2) return nm;
+  if (it.slot === 'skillbook') return nm.replace(/^技能书·/, '');
+  const deIdx = nm.indexOf('的');
+  if (deIdx > 0 && deIdx < nm.length - 1 && isGearSlot(it.slot)) {
+    return nm.slice(deIdx + 1);
+  }
+  return nm;
+}
+
+export function bagCellAtScreen(gxPx, gyPx, mw = 1, mh = 1) {
+  const g = U._bagGrid;
+  if (!g) return null;
+  const { gx, gy, cell, gap, cols, rows } = g;
+  const step = cell + gap;
+  const gwPx = cols * cell + (cols - 1) * gap;
+  const ghPx = rows * cell + (rows - 1) * gap;
+  if (gxPx < gx - 8 || gxPx > gx + gwPx + 8 || gyPx < gy - 8 || gyPx > gy + ghPx + 8) return null;
+  const offX = ((mw - 1) * step) * 0.5;
+  const offY = ((mh - 1) * step) * 0.5;
+  const tx = clamp(Math.floor((gxPx - offX - gx) / step), 0, Math.max(0, cols - mw));
+  const ty = clamp(Math.floor((gyPx - offY - gy) / step), 0, Math.max(0, rows - mh));
+  return { tx, ty };
+}
+
+export function commitInvMoveAt(mx, my) {
+  const mv = U.invMove, h = G.hero;
+  if (!mv || !h || !h.bag) return false;
+  const idx = h.bag.findIndex(x => x && x.uid === mv.uid);
+  if (idx < 0) { U.invMove = null; return false; }
+  const it = h.bag[idx];
+  const [bw, bh] = itemBaseSize(it);
+  const mw = mv.rot ? bh : bw, mh = mv.rot ? bw : bh;
+  const pos = bagCellAtScreen(mx, my, mw, mh);
+  if (!pos) {
+    if (!mv.tapMode) U.invMove = null;
+    return false;
+  }
+  if (moveBagItem(h.bag, idx, pos.tx, pos.ty, mv.rot)) {
+    U.invSel = { kind: 'bag', idx, uid: it.uid };
+    U.invConfirm = null;
+    U.invMove = null;
+    BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
+    return true;
+  }
+  BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+  addFloater(h.x, h.y + 1.7, h.z, '该位置放不下', '#ff8a7a', 0.9);
+  if (!mv.tapMode) U.invMove = null;
+  return false;
+}
+
+export function rotateActiveInvItem() {
+  const h = G.hero;
+  if (!h || !h.bag) return false;
+  if (U.invMove && (U.invMove.dragging || U.invMove.tapMode)) {
+    const it = h.bag.find(x => x && x.uid === U.invMove.uid);
+    if (!it) return false;
+    const [bw, bh] = itemBaseSize(it);
+    if (bw === bh) return false;
+    U.invMove.rot = !U.invMove.rot;
+    BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.45 });
+    return true;
+  }
+  if (U.invSel && U.invSel.kind === 'bag') {
+    syncBagGrid(h.bag);
+    const idx = U.invSel.uid !== undefined
+      ? h.bag.findIndex(x => x && x.uid === U.invSel.uid)
+      : U.invSel.idx;
+    if (idx < 0 || !h.bag[idx]) return false;
+    const [bw, bh] = itemBaseSize(h.bag[idx]);
+    if (bw === bh) return false;
+    if (rotateBagItem(h.bag, idx)) {
+      BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
+      return true;
+    }
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.45 });
+    addFloater(h.x, h.y + 1.7, h.z, '周围空位不足，无法旋转', '#ff8a7a', 0.95);
+  }
+  return false;
 }
 
 export function selectInvBag(idx) {
@@ -354,7 +488,7 @@ export function confirmOrArmInvAction(action, explicitIdx) {
   if (!h) return false;
   validateInvState(h);
   if (action === 'salvageLow') {
-    const hasLow = h.bag && h.bag.some(x => x && (x.rarity === 'common' || x.rarity === 'magic'));
+    const hasLow = h.bag && h.bag.some(x => isLowSalvageable(x));
     if (!hasLow) {
       BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.45 });
       addFloater(h.x, h.y + 1.7, h.z, '背包中暂无白 / 蓝装', '#a89c86', 0.95);

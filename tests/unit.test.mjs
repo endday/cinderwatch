@@ -30,7 +30,7 @@ import { G, CAMP } from '../src/gameplay/state.js';
 import { FOG, FOG_N, resetFog, updateFog, revealFogDisc } from '../src/gameplay/fog.js';
 import {
   rollItem, recalcHeroStats, salvageItem, rollJunk, rollRandomJunk, safeStore, safeTake, itemPower, itemSummary, itemStatRows,
-  BAG_CAP, equipItem, unequipToBag, safeStoreEquip,
+  BAG_CAP, bagUsedCells, equipItem, unequipToBag, safeStoreEquip,
 } from '../src/gameplay/inventory.js';
 import { itemActions } from '../src/gameplay/item-actions.js';
 import { BASE_UPGRADES, CONTAINERS, CAMP_STATIONS, JUNK, RIFT_KEY, stashCapOf, safeCapOf, upgradeCost, BOUNTY_REROLL, insuranceCost } from '../src/data/camp.js';
@@ -476,7 +476,7 @@ test('camp: 数据表自洽（升级、容器、材料）', () => {
   assert.equal(stashCapOf({ stash: 3 }), 60);
   assert.equal(safeCapOf({}), 2);
   assert.equal(safeCapOf({ secure: 2 }), 4);
-  assert.equal(JUNK.filter(j => j.minFloor === 0).length, 10);
+  assert.ok(JUNK.filter(j => j.minFloor === 0).length >= 50);
 });
 
 test('camp: 存档往返，坏数据退回默认值', () => {
@@ -853,28 +853,28 @@ test('inventory: 换装一进一出不占新格子，仓库再多也不丢东西
     assert.equal(bag.filter(it => it.slot === 'junk').length, 20);
     assert.equal(CAMP.gold, 0);
 
-    // 局内：捡到更好的武器直接穿上，背包满了就把最后一件换成金币腾位置
+    // 局内：捡到更好的武器直接穿上，背包满了就把末尾占格物品换成金币腾出对应空位
     G.scene = 'raid';
     const h2 = makeFakeHero(); G.hero = h2;
-    h2.equip = { weapon: rollItem(0, 'common', 'weapon'), shield: null, armor: null, helm: null };
+    h2.equip = { weapon: rollItem(0, 'common', 'weapon', 'blade'), shield: null, armor: null, helm: null };
     const old2 = h2.equip.weapon;
     h2.bag = [];
     for (let i = 0; i < BAG_CAP; i++) h2.bag.push(rollJunk('shard'));
     const last = h2.bag[h2.bag.length - 1];
     G.gold = 0;
-    const found = rollItem(0, 'rare', 'weapon');
+    const found = rollItem(0, 'rare', 'weapon', 'blade');
     equipItem(found);
     assert.equal(h2.equip.weapon, found);
-    assert.equal(h2.bag.length, BAG_CAP);
+    assert.equal(bagUsedCells(h2.bag), BAG_CAP);
     assert.ok(h2.bag.includes(old2));
     assert.ok(!h2.bag.includes(last));
     assert.ok(G.gold > 0);
 
-    // 局内：从背包里换装，背包是满的也不卖东西
+    // 局内：从背包里换装（同占位），背包是满的也不卖东西
     G.gold = 0;
     equipItem(old2, h2.bag.indexOf(old2));
     assert.equal(h2.equip.weapon, old2);
-    assert.equal(h2.bag.length, BAG_CAP);
+    assert.equal(bagUsedCells(h2.bag), BAG_CAP);
     assert.ok(h2.bag.includes(found));
     assert.equal(G.gold, 0);
   } finally {

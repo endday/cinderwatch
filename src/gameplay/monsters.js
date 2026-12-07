@@ -6,7 +6,7 @@ import { BH } from '../world/constants.js';
 import { FX, lightFlash, fxPart, fxDust, fxSparks, fxEmbers, fxExplosion, fxBolt, fxTimed } from '../render/fx.js';
 import { RIGOUT } from '../render/rig.js';
 import { G } from './state.js';
-import { fogExpAt, fogLiveAt } from './fog.js';
+import { fogExpAt, fogLiveAt, computeHeroVisionR } from './fog.js';
 import { surfaceY, resolveMove } from './physics.js';
 import {
   spawnArpgMonster, removeArpgMonster, hitArpgMonster,
@@ -56,7 +56,7 @@ export function updateMeteorsAndHazards(dt) {
         BUS.emit('sfx', { name: 'splash', x: hz.x, z: hz.z, gain: 0.75, p: 0.4 });
         fxSparks(hz.x, hz.y + 0.4, hz.z, 14, 4.5, 0.8, 1.8, 3.0, { size: 0.06, grav: 6 });
         if (h && !h.dead && Math.hypot(h.x - hz.x, h.z - hz.z) < hz.r) {
-          hitHero(hz.dmg, h.x - hz.x, h.z - hz.z, { heavy: true });
+          hitHero(hz.dmg, h.x - hz.x, h.z - hz.z, { heavy: true, elem: 'frost' });
         }
         swapRemove(G.hazards, i);
       }
@@ -67,7 +67,7 @@ export function updateMeteorsAndHazards(dt) {
         fxExplosion(hz.x, hz.y + 0.3, hz.z, 0.95);
         BUS.emit('sfx', { name: 'explode', x: hz.x, z: hz.z, gain: 0.95, p: rnd() });
         if (h && !h.dead && Math.hypot(h.x - hz.x, h.z - hz.z) < hz.r) {
-          hitHero(hz.dmg, h.x - hz.x, h.z - hz.z, { heavy: true });
+          hitHero(hz.dmg, h.x - hz.x, h.z - hz.z, { heavy: true, elem: 'fire' });
         }
         swapRemove(G.hazards, i);
       }
@@ -78,7 +78,20 @@ export function updateMeteorsAndHazards(dt) {
       if (hz.tick <= 0) {
         hz.tick = 0.45;
         if (h && !h.dead && Math.hypot(h.x - hz.x, h.z - hz.z) < hz.r) {
-          hitHero(hz.dmg, 0, 0);
+          hitHero(hz.dmg, 0, 0, { elem: 'fire' });
+        }
+      }
+      if (hz.t <= 0) swapRemove(G.hazards, i);
+    } else if (hz.kind === 'heroFirePool') {
+      FX.add.push(hz.x, hz.y + 0.08, hz.z, sz, sz, 0, 0, 2.9, 1.05, 0.25, 0.52 * (hz.t / hz.maxT), 4, 0, 0.5, 1);
+      if (rnd() < dt * 8) fxPart(hz.x + rr(-0.4, 0.4), hz.y + 0.1, hz.z + rr(-0.4, 0.4), 0, rr(0.6, 1.4), 0, 0.45, 0.055, 2.8, 1.2, 0.2, {});
+      hz.tick -= dt;
+      if (hz.tick <= 0) {
+        hz.tick = 0.45;
+        for (const m of G.mons) {
+          if (!m.dead && m.hp > 0 && m.dying <= 0 && Math.hypot(m.x - hz.x, m.z - hz.z) < hz.r + m.rad) {
+            hitArpgMonster(m, hz.dmg, 'fire', 0, 0, 0, { dot: true });
+          }
         }
       }
       if (hz.t <= 0) swapRemove(G.hazards, i);
@@ -101,6 +114,26 @@ export function updateArpgMonsters(dt) {
     if (m.slowT > 0) { m.slowT -= dt; if (m.slowT <= 0) m.slowF = 0; }
     if (m.stunT > 0) m.stunT = Math.max(0, m.stunT - dt);
     if (m.shieldBreakT > 0) m.shieldBreakT = Math.max(0, m.shieldBreakT - dt);
+    if (m.fireBrandT > 0) { m.fireBrandT -= dt; if (m.fireBrandT <= 0) m.fireBrand = 0; }
+    if (m.bleedT > 0 && m.hp > 0 && m.dying <= 0) {
+      m.bleedT -= dt;
+      m.bleedTick -= dt;
+      if (m.bleedTick <= 0) {
+        m.bleedTick = 0.55;
+        fxPart(m.x + rr(-0.2, 0.2), m.y + m.hitH * 0.8, m.z + rr(-0.2, 0.2), rr(-1, 1), 1.6, rr(-1, 1), 0.38, 0.05, 2.4, 0.2, 0.2, {});
+        hitArpgMonster(m, m.bleedDps || 6, 'sword', 0, 0, 0, { dot: true });
+      }
+    }
+    if (m.burnT > 0 && m.hp > 0 && m.dying <= 0) {
+      m.burnT -= dt;
+      m.burnTick -= dt;
+      if (m.burnTick <= 0) {
+        m.burnTick = 0.55;
+        fxPart(m.x + rr(-0.2, 0.2), m.y + m.hitH * 0.9, m.z + rr(-0.2, 0.2), rr(-0.6, 0.6), 1.4, rr(-0.6, 0.6), 0.4, 0.05, 2.8, 1.0, 0.2, {});
+        hitArpgMonster(m, m.burnDps || 6, 'fire', 0, 0, 0, { dot: true });
+      }
+    }
+    if (m.dead) continue;
     if (m.cast > 0) m.cast = Math.max(0, m.cast - dt * 1.2);
 
     if (m.dying > 0) {
@@ -189,7 +222,8 @@ export function updateArpgMonsters(dt) {
           BUS.emit('sfx', { name: isSlam ? 'bossStep' : 'hammer', x: m.x, z: m.z, gain: 1.0, p: 0.7 });
           FX.shake = Math.min(1.2, FX.shake + (isSlam ? 0.75 : 0.35));
           if (h && !h.dead && dist < m.teleR) {
-            hitHero(m.dmg * (isSlam ? 1.45 : 1.35), dx / (dist || 1), dz / (dist || 1), { heavy: true });
+            const elem = m.type === 'jotun' ? 'frost' : (m.def.boss || m.affixes?.includes('molten') ? 'fire' : null);
+            hitHero(m.dmg * (isSlam ? 1.45 : 1.35), dx / (dist || 1), dz / (dist || 1), { heavy: true, attacker: m, elem });
           }
           m.cd = def.atkT * 1.1;
           m.teleKind = null;
@@ -209,7 +243,7 @@ export function updateArpgMonsters(dt) {
         for (let b = 0; b < nBolts; b++) {
           const a = off + (b / nBolts) * TAU;
           G.proj.push({
-            friendly: false, kind: 'bolt',
+            friendly: false, kind: 'bolt', elem: 'fire', owner: m,
             x: m.x, y: m.y + 1.2, z: m.z,
             vx: Math.cos(a) * 6.8, vz: Math.sin(a) * 6.8,
             dmg: Math.round(m.dmg * 0.72), life: 2.2, col: [2.6, 0.75, 0.3], rad: 0.38,
@@ -273,14 +307,15 @@ export function updateArpgMonsters(dt) {
           if (def.ranged) {
             const dl = dist || 1;
             G.proj.push({
-              friendly: false, kind: 'bolt',
+              friendly: false, kind: 'bolt', elem: m.type === 'wisp' ? 'shock' : (m.type === 'jotun' ? 'frost' : null), owner: m,
               x: m.x, y: m.y + m.hitH, z: m.z,
               vx: (dx / dl) * def.ranged.spd, vz: (dz / dl) * def.ranged.spd,
               dmg: m.dmg, life: 1.9, col: def.ranged.col, rad: 0.34,
             });
             BUS.emit('sfx', { name: 'bow', x: m.x, z: m.z, gain: 0.55, p: 0.3 });
           } else if (dist < reach + 0.65) {
-            hitHero(m.dmg, dx / (dist || 1), dz / (dist || 1));
+            const elem = m.type === 'jotun' ? 'frost' : (m.type === 'wisp' || m.affixes?.includes('shock') ? 'shock' : (m.affixes?.includes('molten') ? 'fire' : null));
+            hitHero(m.dmg, dx / (dist || 1), dz / (dist || 1), { attacker: m, elem });
           }
         }
         if (m.atk >= 1) { m.atk = -1; m.cd = def.atkT * rr(0.45, 0.72); }
@@ -357,33 +392,39 @@ export function updateAndDrawProjectiles(dt) {
     p.z += p.vz * dt;
     const gy = B ? B.heightAt(p.x, p.z) : 0;
 
-    // 弹道被密林、乱石堆、巨岩和墙挡住（V1.3 5.8 / 7.7）
+    // 弹道被密林、乱石堆、巨岩和深区石墙挡住（V1.3 5.8 / 7.7）
     let blocked = false;
-    if (B && B.hasLineOfSight && !B.hasLineOfSight(prevX, prevZ, p.x, p.z)) {
+    if (B && B.isBlockedByWall && B.isBlockedByWall(p.x, p.z, p.rad || 0.12)) {
+      blocked = true;
+    } else if (B && B.hasLineOfSight && !B.hasLineOfSight(prevX, prevZ, p.x, p.z)) {
       blocked = true;
     }
 
     if (p.kind === 'fireball') {
       p.y = Math.max(gy + 0.35, p.y - dt * 0.3);
       if (rnd() < 0.75) fxPart(p.x + rr(-0.15, 0.15), p.y, p.z + rr(-0.15, 0.15), rr(-0.6, 0.6), rr(0.4, 1.4), rr(-0.6, 0.6), rr(0.25, 0.5), 0.11, 2.8, 1.1, 0.2, { drag: 1.5 });
-      FX.add.push(p.x, p.y, p.z, 0.95, 0.95, 0, 0, 3.0, 1.3, 0.35, 0.95, 0, 0, 0, 0);
-      FX.add.push(p.x, p.y, p.z, 2.4, 2.4, 0, 0, 2.4, 0.85, 0.2, 0.45, 2, 0, 0, 0);
+      if (FX.add) {
+        FX.add.push(p.x, p.y, p.z, 0.95, 0.95, 0, 0, 3.0, 1.3, 0.35, 0.95, 0, 0, 0, 0);
+        FX.add.push(p.x, p.y, p.z, 2.4, 2.4, 0, 0, 2.4, 0.85, 0.2, 0.45, 2, 0, 0, 0);
+      }
     } else if (p.kind === 'dagger') {
       p.y = gy + 0.8;
-      FX.add.push(p.x, p.y, p.z, 0.42, 0.42, 0, 0, 2.0, 1.4, 3.0, 0.95, 0, 0, 0, 0);
-      FX.segs.push(p.x, p.y, p.z, 0.08, p.x - p.vx * 0.04, p.y, p.z - p.vz * 0.04, 0.02, 1.6, 1.0, 2.8, 0.8);
+      if (FX.add) FX.add.push(p.x, p.y, p.z, 0.42, 0.42, 0, 0, 2.0, 1.4, 3.0, 0.95, 0, 0, 0, 0);
+      if (FX.segs) FX.segs.push(p.x, p.y, p.z, 0.08, p.x - p.vx * 0.04, p.y, p.z - p.vz * 0.04, 0.02, 1.6, 1.0, 2.8, 0.8);
     } else if (p.kind === 'arrow') {
       p.y = gy + 0.85;
-      FX.segs.push(p.x, p.y, p.z, 0.05, p.x - p.vx * 0.035, p.y, p.z - p.vz * 0.035, 0.025, 2.5, 2.1, 1.3, 0.95);
+      if (FX.segs) FX.segs.push(p.x, p.y, p.z, 0.05, p.x - p.vx * 0.035, p.y, p.z - p.vz * 0.035, 0.025, 2.5, 2.1, 1.3, 0.95);
     } else if (p.kind === 'spellbolt') {
       p.y = gy + 0.85;
       const c = p.col || [0.7, 1.4, 2.9];
-      FX.add.push(p.x, p.y, p.z, 0.52, 0.52, 0, 0, c[0], c[1], c[2], 0.95, 0, 0, 0, 0);
-      FX.add.push(p.x, p.y, p.z, 1.3, 1.3, 0, 0, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 0.45, 2, 0, 0, 0);
+      if (FX.add) {
+        FX.add.push(p.x, p.y, p.z, 0.52, 0.52, 0, 0, c[0], c[1], c[2], 0.95, 0, 0, 0, 0);
+        FX.add.push(p.x, p.y, p.z, 1.3, 1.3, 0, 0, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 0.45, 2, 0, 0, 0);
+      }
     } else {
       p.y = gy + 0.75;
       const c = p.col;
-      if (fogLiveAt(p.x, p.z) >= 0.14) {
+      if (FX.add && fogLiveAt(p.x, p.z) >= 0.14) {
         FX.add.push(p.x, p.y, p.z, 0.5, 0.5, 0, 0, c[0], c[1], c[2], 0.95, 0, 0, 0, 0);
         FX.add.push(p.x, p.y, p.z, 1.4, 1.4, 0, 0, c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 0.45, 2, 0, 0, 0);
       }
@@ -403,16 +444,48 @@ export function updateAndDrawProjectiles(dt) {
       if (p.kind === 'arrow' || p.kind === 'spellbolt') {
         for (const m of G.mons) {
           if (m.dead || m.hp <= 0 || m.dying > 0) continue;
+          if (p.hitSet && p.hitSet.has(m)) continue;
           if (Math.hypot(m.x - p.x, m.z - p.z) < m.rad + p.rad + 0.22) {
             const sp = Math.hypot(p.vx, p.vz) || 1;
             const dKind = p.kind === 'arrow' ? 'pierce' : (p.dmgKind || 'shock');
+            const wasSlowed = m.slowT > 0.1;
+            if (p.hitSet) p.hitSet.add(m);
             hitArpgMonster(m, p.dmg * falloffMul(), dKind, p.vx / sp, p.vz / sp, p.bonusCrit || 0, {
               charged: !!p.charged,
               heavy: !!p.heavy,
               ranged: true,
+              farEagle: !!p.farEagle,
+              ignoreFrontShield: !!p.ignoreFrontShield,
               fromX: p.ox !== undefined ? p.ox : prevX,
               fromZ: p.oz !== undefined ? p.oz : prevZ,
             });
+            if (p.emberBurn && m.hp > 0) {
+              m.burnT = Math.max(m.burnT || 0, 4.0);
+              m.burnTick = m.burnTick || 0.5;
+              m.burnDps = Math.max(4, Math.round(p.dmg * 0.25));
+            }
+            if (p.frostFreeze && m.hp > 0) {
+              m.slowF = Math.max(m.slowF || 0, 0.45);
+              m.slowT = Math.max(m.slowT || 0, 2.2);
+              if (wasSlowed && rnd() < 0.20) {
+                m.stunT = Math.max(m.stunT || 0, 1.0);
+                addFloater(m.x, m.y + m.hitH + 0.6, m.z, '冻结!', '#8ae6ff', 0.95);
+              }
+            }
+            if (p.kind === 'arrow' && (p.pierceLeft || 0) > 0) {
+              p.pierceLeft--;
+              break;
+            }
+            if (p.kind === 'spellbolt' && p.ricochet && !p._ricocheted) {
+              const nxt = G.mons.find(o => o !== m && (!p.hitSet || !p.hitSet.has(o)) && !o.dead && o.hp > 0 && Math.hypot(o.x - m.x, o.z - m.z) <= 4.5);
+              if (nxt) {
+                p._ricocheted = true;
+                const ndx = nxt.x - p.x, ndz = nxt.z - p.z, nd = Math.hypot(ndx, ndz) || 1;
+                p.vx = (ndx / nd) * sp;
+                p.vz = (ndz / nd) * sp;
+                break;
+              }
+            }
             hit = true;
             break;
           }
@@ -456,7 +529,7 @@ export function updateAndDrawProjectiles(dt) {
     } else {
       if (!blocked && h && !h.dead && Math.hypot(h.x - p.x, h.z - p.z) < h.rad + p.rad) {
         const sp = Math.hypot(p.vx, p.vz) || 1;
-        hitHero(p.dmg, p.vx / sp, p.vz / sp);
+        hitHero(p.dmg, p.vx / sp, p.vz / sp, { attacker: p.owner, elem: p.elem });
         hit = true;
       }
       if (hit) swapRemove(G.proj, i);
@@ -466,9 +539,16 @@ export function updateAndDrawProjectiles(dt) {
 
 const _mtv = new THREE.Vector3();
 export function drawArpgMonster(m, t) {
-  // V1.3 5.9：拐角后面完全不可见，只在当前可见度 >= 0.16 时渲染
+  // V1.3 5.9：拐角后面完全不可见；视野边缘、大型体型与交战中的怪物放宽渲染并保持视线校验
   const liveVis = fogLiveAt(m.x, m.z);
-  if (liveVis < 0.16) return;
+  let visible = liveVis >= 0.08;
+  if (!visible && (m.aiState === 'combat' || (m.def && m.def.boss) || m.rad >= 0.6) && G.hero && G.B) {
+    const maxVis = computeHeroVisionR(G.hero, G.B) + m.rad + 1.5;
+    if (Math.hypot(m.x - G.hero.x, m.z - G.hero.z) <= maxVis && G.B.hasLineOfSight(G.hero.x, G.hero.z, m.x, m.z)) {
+      visible = true;
+    }
+  }
+  if (!visible) return;
 
   const M = rigMonster(m);
   const ey = EYES[m.type], c = m.def.eye, sc = m.scale;
@@ -486,17 +566,26 @@ export function drawArpgMonster(m, t) {
   } else {
     m.lx = m.x; m.ly = m.y + m.hitH + 0.3; m.lz = m.z;
   }
-  if (m.elite && !m.def.boss) {
-    const p = 0.85 + 0.15 * Math.sin(t * 5 + m.lseed);
-    FX.add.push(m.x, m.y + 0.08, m.z, m.rad * 4.5 * p, m.rad * 4.5 * p, 0, 0, 2.2, 1.5, 0.4, 0.65, 4, 0, 0.5, 1);
+  const pRing = 0.85 + 0.15 * Math.sin(t * 5 + m.lseed);
+  if (m.def.boss) {
+    FX.add.push(m.x, m.y + 0.08, m.z, m.rad * 4.8 * pRing, m.rad * 4.8 * pRing, 0, 0, 2.8, 0.7, 0.35, 0.78, 4, 0, 0.5, 1);
+  } else if (m.elite) {
+    FX.add.push(m.x, m.y + 0.08, m.z, m.rad * 4.5 * pRing, m.rad * 4.5 * pRing, 0, 0, 2.2, 1.5, 0.4, 0.65, 4, 0, 0.5, 1);
+  } else if (m.role === 'guardian') {
+    FX.add.push(m.x, m.y + 0.07, m.z, m.rad * 3.6, m.rad * 3.6, 0, 0, 1.9, 0.75, 0.35, 0.42, 4, 0, 0.5, 1);
+  } else {
+    FX.add.push(m.x, m.y + 0.06, m.z, m.rad * 3.0, m.rad * 3.0, 0, 0, 1.6, 0.35, 0.35, 0.28, 4, 0, 0.5, 1);
   }
   if (m.stunT > 0) {
     FX.add.push(m.x, m.y + m.hitH + 0.6, m.z, 0.9, 0.9, 0, 0, 2.8, 2.4, 0.5, 0.85, 4, 0, 0.5, 1);
   }
-  if ((m.hp < m.maxHp || m.elite || m.aiState === 'alert' || m.aiState === 'combat') && !m.dying) {
+  if (!m.dying) {
     const afxTxt = (m.affixes && m.affixes.length)
       ? m.affixes.map(k => ELITE_AFFIXES[k] ? ELITE_AFFIXES[k].name : k).join('·')
       : '';
+    const barName = m.elite
+      ? (m.def.name + (afxTxt ? ' [' + afxTxt + ']' : ''))
+      : (m.role === 'guardian' ? m.def.name : '');
     G.hbars.push({
       x: m.x, y: m.y + m.def.top * m.scale + 0.32, z: m.z,
       f: sat(m.hp / m.maxHp),
@@ -506,7 +595,7 @@ export function drawArpgMonster(m, t) {
       alert: m.alert || 0,
       heavyArmor: m.def.armorType === 'heavy',
       shielded: (m.role === 'guardian' || m.role === 'elite') && (m.shieldBreakT || 0) <= 0,
-      name: m.elite ? (m.def.name + (afxTxt ? ' [' + afxTxt + ']' : '')) : '',
+      name: barName,
     });
   }
 }

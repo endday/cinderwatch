@@ -2,7 +2,7 @@ import * as THREE from '../core/three.js';
 import { PI, TAU, HPI, sat, lerp, vnoise, C, mixC, mulC, dist2 } from '../core/util.js';
 import { BH, NCH, ROAD_HALF, PATH_STEP } from './constants.js';
 import { Soup, gCyl, gDome, gOct, COL, L_ROCK, L_WOOD, L_THATCH, L_PLAIN } from '../render/gfx.js';
-import { PROP, POI_BUILDERS, buildBridgeAt, buildCampFence } from './props.js';
+import { PROP, POI_BUILDERS, buildBridgeAt, buildCampFence, buildDeepBorderWall } from './props.js';
 
 const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _sn = new THREE.Vector3();
 
@@ -308,6 +308,8 @@ export function buildChunkProps(B, chunk, rng) {
 
   // 基地的围墙：每个区块只建落在自己范围内的那一段（碰撞体存在建造它的区块里）
   if (B.kind === 'camp') buildCampFence(B, ctx, chunk, rng);
+  // 深区边界石墙与三座城门
+  if (B.deepBorder) buildDeepBorderWall(B, ctx, chunk, rng);
 
   // 2. Deterministic Per-Chunk Wilderness Scattering
   const xMin = chunk.xMin + 0.8, xMax = chunk.xMax - 0.8;
@@ -320,6 +322,7 @@ export function buildChunkProps(B, chunk, rng) {
     if (x < -BH + 2.2 + r || x > BH - 2.2 - r || z < -BH + 2.2 + r || z > BH - 2.2 - r) return false;
     // 基地的围墙里面不长野外的杂物
     if (B.campR && Math.hypot(x, z) < B.campR + r + 1) return false;
+    if (B.isBlockedByWall && B.isBlockedByWall(x, z, r + 1.0)) return false;
     if (B.cliffAt(x, z) > 0.55) return false;
     if (B.dRoadAt(x, z) < ROAD_HALF + roadMin + r) return false;
     if (B.dStrAt(x, z) < 1.6 + r) return false;
@@ -365,7 +368,7 @@ export function buildChunkProps(B, chunk, rng) {
     placed.push([p[0], p[1], r]);
     if (o.col === 'capsule') {
       ctx.addCapsule(p[0], p[1], o.colLen || r * 2, o.colR || 0.42, ry);
-      if (chunk.occluders && (o.colLen || r * 2) >= 2.0) {
+      if (chunk.occluders && o.occlude === true) {
         const hl = (o.colLen || r * 2) * 0.5;
         const ca = Math.cos(ry), sa = Math.sin(ry);
         chunk.occluders.capsules.push({ ax: p[0] - ca * hl, az: p[1] + sa * hl, bx: p[0] + ca * hl, bz: p[1] - sa * hl, r: o.colR || 0.42 });
@@ -399,6 +402,7 @@ export function buildChunkProps(B, chunk, rng) {
             const tx = cv.x + ox + rng.range(-0.55, 0.55);
             const tz = cv.z + oz + rng.range(-0.55, 0.55);
             if (tx < xMin || tx > xMax || tz < zMin || tz > zMax) continue;
+            if (B.isBlockedByWall && B.isBlockedByWall(tx, tz, 1.0)) continue;
             const h = rng.range(3.8, 6.2);
             const T = new Soup();
             PROP.pine(T, rng, h);
@@ -433,11 +437,11 @@ export function buildChunkProps(B, chunk, rng) {
   // Minor Wilderness Landmarks
   if (rng() < 0.28) {
     const len = rng.range(3.6, 5.8);
-    drop(T => PROP.wallRun(T, rng, len, rng.range(1.6, 2.8)), len * 0.48, { far: 1.8, col: 'capsule', colLen: len, colR: 0.45 });
+    drop(T => PROP.wallRun(T, rng, len, rng.range(1.6, 2.8)), len * 0.48, { far: 1.8, col: 'capsule', colLen: len, colR: 0.45, occlude: true });
   }
   if (rng() < 0.14) drop(T => PROP.well(T, rng), 1.3, { near: 9.0, far: 2.5, colR: 1.0 });
   else if (rng() < 0.14) drop(T => PROP.statue(T, rng), 1.2, { near: 9.0, far: 2.4, colR: 0.82 });
-  else if (rng() < 0.12) drop(T => PROP.ribcage(T, rng), 2.2, { far: 2.8, col: 'capsule', colLen: 4.0, colR: 0.9 });
+  else if (rng() < 0.12) drop(T => PROP.ribcage(T, rng), 2.2, { far: 2.8, col: 'capsule', colLen: 4.0, colR: 0.9, occlude: true });
 
   if (rng() < 0.35) drop(T => PROP.cairn(T, rng), 0.45, { colR: 0.4 });
   if (rng() < 0.45) drop(T => PROP.bones(T, rng, rng.int(3, 5)), 0.4, { ao: null, col: 'none' });

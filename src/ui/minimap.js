@@ -51,6 +51,11 @@ export function bakeMapBase(B) {
       const onIsland = Math.abs(wx) < BH - 2.2 && Math.abs(wz) < BH - 2.2 && (!B.cliffAt || B.cliffAt(wx, wz) < 2.1);
       if (onIsland) {
         r = 46; g = 42; b = 52;
+        if (B.zoneAt) {
+          const zKind = B.zoneAt(wx, wz);
+          if (zKind === 'red') { r = 42; g = 28; b = 34; }
+          else if (zKind === 'yellow') { r = 52; g = 44; b = 46; }
+        }
         if (B.dRoadAt && B.dRoadAt(wx, wz) < ROAD_HALF + 0.35) {
           r = 102; g = 82; b = 58;
         }
@@ -68,6 +73,9 @@ export function bakeMapBase(B) {
         const inPond = B.pondDistAt && B.pondDistAt(wx, wz) < 0.05;
         if (inStr || inPond) {
           r = 25; g = 50; b = 78;
+        }
+        if (B.isBlockedByWall && B.isBlockedByWall(wx, wz, 0.4)) {
+          r = 178; g = 166; b = 144;
         }
       }
       d[idx] = r;
@@ -311,14 +319,14 @@ export function drawMinimap(ctx) {
     for (const m of G.mons) {
       if (m.dead) continue;
       if (m.def && m.def.boss) { activeBoss = m; continue; }
-      if (fogLiveAt(m.x, m.z) < 0.16) continue;
+      if (fogLiveAt(m.x, m.z) < 0.08 && !m.aggro) continue;
       const p = toR(m.x, m.z);
       if (m.elite) {
         ctx.fillStyle = '#ffcb47';
-        ctx.fillRect(p.x - 2.2, p.y - 2.2, 4.4, 4.4);
+        ctx.fillRect(p.x - 2.4, p.y - 2.4, 4.8, 4.8);
       } else {
-        ctx.fillStyle = '#d63e3e';
-        ctx.fillRect(p.x - 1.4, p.y - 1.4, 2.8, 2.8);
+        ctx.fillStyle = '#ff4d4d';
+        ctx.fillRect(p.x - 1.7, p.y - 1.7, 3.4, 3.4);
       }
     }
   }
@@ -510,14 +518,26 @@ export function drawWorldMapModal(ctx) {
     }
   }
 
+  if (G.B.deepBorder && G.B.deepBorder.gates) {
+    const z0 = G.B.deepBorder.z;
+    for (const gate of G.B.deepBorder.gates) {
+      if (fogExpAt(gate.x, z0) <= 0.12) continue;
+      const p = worldToMap(gate.x, z0, mx, my, mapS);
+      ctx.fillStyle = '#f2c97a';
+      ctx.fillRect(p.x - 4, p.y - 1.5, 2.5, 3);
+      ctx.fillRect(p.x + 1.5, p.y - 1.5, 2.5, 3);
+      textC(ctx, gate.name ? gate.name.replace('深区', '') : '门', p.x, p.y - 8, 9, '#f2c97a', 'center', '700');
+    }
+  }
+
   if (G.mons && G.scene !== 'camp') {
     // 普通怪和精英只显示当前视野内的，和小地图同一规则；首领始终显示
     for (const m of G.mons) {
       if (m.dead || !m.def || m.def.boss) continue;
-      if (fogLiveAt(m.x, m.z) < 0.16) continue;
+      if (fogLiveAt(m.x, m.z) < 0.08 && !m.aggro) continue;
       const p = worldToMap(m.x, m.z, mx, my, mapS);
-      ctx.fillStyle = m.elite ? '#ffcb47' : '#d63e3e';
-      const s = m.elite ? 2.2 : 1.4;
+      ctx.fillStyle = m.elite ? '#ffcb47' : '#ff4d4d';
+      const s = m.elite ? 2.4 : 1.7;
       ctx.fillRect(p.x - s, p.y - s, s * 2, s * 2);
     }
     for (const m of G.mons) {

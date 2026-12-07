@@ -11,11 +11,12 @@ import {
   selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
 } from '../gameplay/skill-tree.js';
 import { departRaid, returnToCamp, setStartFloor } from '../gameplay/camp.js';
+import { swapWeaponSlot } from '../gameplay/inventory.js';
 import { beginExtract, useRiftDeep } from '../gameplay/raid.js';
 import {
   U, JOY_DEAD_R, mapClient, safeInsets, joyMaxR, triggerBtnFlash,
   proj, screenToWorld, getAimWorld, getMoveInput, dropTouches,
-  castSlotWithFeedback, tryInteract,
+  castSlotWithFeedback, tryInteract, commitInvMoveAt, rotateActiveInvItem,
 } from './context.js';
 import { findHitAt } from './primitives.js';
 import { openCampTab } from './camp.js';
@@ -56,11 +57,17 @@ export function initInput(resizeFn) {
     U.mx = p[0];
     U.my = p[1];
     U.inside = true;
+    if (U.lmbDown && U.invOpen && U.invMove && !U.invMove.tapMode && !U.invMove.dragging) {
+      if (Math.hypot(U.mx - U.invMove.startX, U.my - U.invMove.startY) > 6) {
+        U.invMove.dragging = true;
+      }
+    }
   });
 
   document.addEventListener('mouseleave', () => {
     U.inside = false;
     U.lmbDown = false;
+    U.invMove = null;
     if (U._mouseHoldAtk) {
       U._mouseHoldAtk = false;
       U._touchAtkDown = false;
@@ -103,6 +110,10 @@ export function initInput(resizeFn) {
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
       U.lmbDown = false;
+      if (U.invOpen && U.invMove && !U.invMove.tapMode) {
+        if (U.invMove.dragging) commitInvMoveAt(U.mx, U.my);
+        else U.invMove = null;
+      }
       if (U._mouseHoldAtk) {
         U._mouseHoldAtk = false;
         U._touchAtkDown = false;
@@ -230,6 +241,7 @@ export function initInput(resizeFn) {
 
   window.addEventListener('wheel', (e) => {
     if (U.campTab === 'stash') { U.campScroll += Math.sign(e.deltaY); return; }
+    if (U.campTab === 'license') { U.licenseScroll += Math.sign(e.deltaY); return; }
     if (U.invOpen || U.forgeOpen || U.worldMapOpen || U.riftSel || (G.hero && G.hero.skillChoice)) return;
     CAM.targetZoom = clamp((CAM.targetZoom || 1.52) - Math.sign(e.deltaY) * 0.14, 0.95, 2.35);
   }, { passive: true });
@@ -295,14 +307,22 @@ export function initInput(resizeFn) {
     }
 
     if (e.code === 'Escape') {
-      if (U.campTab) { U.campTab = null; return; }
+      if (U.campTab) { U.campTab = null; U.campConfirm = null; U.campMissingSlots = null; return; }
       if (U.worldMapOpen) { U.worldMapOpen = false; return; }
       if (U.forgeOpen) { U.forgeOpen = false; return; }
       if (U.invOpen) {
+        if (U.invMove) { U.invMove = null; return; }
         if (U.invConfirm) { U.invConfirm = null; return; }
         U.invOpen = false;
         return;
       }
+    }
+
+    // 背包里按 R 旋转选中/拖拽中的物品（不误触喝药）
+    if (e.code === 'KeyR' && U.invOpen && U.invTab === 'gear' && G.scene === 'raid') {
+      e.preventDefault();
+      rotateActiveInvItem();
+      return;
     }
 
     // 背包键：局内开背包，营地里开仓库
@@ -312,7 +332,7 @@ export function initInput(resizeFn) {
       else {
         U.invOpen = !U.invOpen;
         if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
-        else U.invConfirm = null;
+        else { U.invConfirm = null; U.invMove = null; }
       }
       return;
     }
@@ -332,6 +352,11 @@ export function initInput(resizeFn) {
         AU.setMuted(!AU.muted);
         STORAGE.setBool(STORAGE_KEYS.muted, AU.muted);
       }
+      return;
+    }
+
+    if (e.code === 'KeyX' && G.phase === 'play' && !G.paused && !U.forgeOpen && !U.worldMapOpen && !U.riftSel && !(G.hero && G.hero.skillChoice)) {
+      swapWeaponSlot();
       return;
     }
 

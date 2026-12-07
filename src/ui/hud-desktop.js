@@ -1,12 +1,12 @@
 import { clamp } from '../core/util.js';
 import { SKILL_KEY_LABELS, calcSkillCooldown, PIONEER_MAX_LVL } from '../core/formulas.js';
 import { ELITE_AFFIXES } from '../data/monsters.js';
-import { SKILLS, skillMaxCharges } from '../data/skills.js';
+import { SKILLS } from '../data/skills.js';
 import { PIONEER_PERKS } from '../data/camp.js';
 import { G } from '../gameplay/state.js';
 import { fogLiveAt, isHeroInDeepDark } from '../gameplay/fog.js';
 import { raidLeft, formatClock } from '../gameplay/raid.js';
-import { calcRaidLootValue, countBagConsumable } from '../gameplay/inventory.js';
+import { BAG_CAP, bagUsedCells, calcRaidLootValue, countBagConsumable, heroSkillMaxCharges, swapWeaponSlot, itemDisplayName } from '../gameplay/inventory.js';
 import { currentQuest, questLiveProgress } from '../gameplay/quests.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { CHARGE_BURST_DUR, getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
@@ -21,7 +21,8 @@ import { openCampTab } from './camp.js';
 
 export function hasActiveBuffs(h) {
   if (!h || !h.buffs) return false;
-  return h.buffs.warcry > 0 || h.buffs.frenzy > 0 || h.buffs.shield > 0 || h.buffs.conduit > 0;
+  return h.buffs.warcry > 0 || h.buffs.frenzy > 0 || h.buffs.shield > 0 || h.buffs.conduit > 0
+    || h.buffs.evasionCrit > 0 || h.buffs.killStamRegen > 0 || !!h.buffs.freeShove;
 }
 
 export function drawBuffRow(ctx, cx, y, h) {
@@ -31,12 +32,15 @@ export function drawBuffRow(ctx, cx, y, h) {
   if (h.buffs.frenzy > 0) list.push({ nm: '狂热', t: h.buffs.frenzy, c: '#ff7043' });
   if (h.buffs.shield > 0) list.push({ nm: '铁壁', t: h.buffs.shield, c: '#8ab8ff' });
   if (h.buffs.conduit > 0) list.push({ nm: '电涌', t: h.buffs.conduit, c: '#5cf2ff' });
+  if (h.buffs.evasionCrit > 0) list.push({ nm: '灵影', t: h.buffs.evasionCrit, c: '#8ff2b4' });
+  if (h.buffs.killStamRegen > 0) list.push({ nm: '回耐', t: h.buffs.killStamRegen, c: '#ffd480' });
+  if (h.buffs.freeShove) list.push({ nm: '免推', t: 0, c: '#d6c6ac' });
   const bw = 62, gap = 6;
   const startX = cx - (list.length * bw + (list.length - 1) * gap) * 0.5;
   for (let i = 0; i < list.length; i++) {
     const b = list[i], bx = startX + i * (bw + gap);
     drawGothicPanel(ctx, bx, y, bw, 18, { border: b.c, noRivets: true });
-    textC(ctx, b.nm + ' ' + Math.ceil(b.t) + 's', bx + bw * 0.5, y + 9, 10.5, b.c, 'center', '700');
+    textC(ctx, b.t > 0 ? (b.nm + ' ' + Math.ceil(b.t) + 's') : b.nm, bx + bw * 0.5, y + 9, 10.5, b.c, 'center', '700');
   }
 }
 
@@ -149,7 +153,7 @@ export function drawTopCenterObjective(ctx) {
     return;
   }
 
-  if (U.hoverMon && !U.hoverMon.dead && fogLiveAt(U.hoverMon.x, U.hoverMon.z) >= 0.16) {
+  if (U.hoverMon && !U.hoverMon.dead && (fogLiveAt(U.hoverMon.x, U.hoverMon.z) >= 0.08 || U.hoverMon.aggro)) {
     const m = U.hoverMon;
     const bw = Math.min(270, avail);
     const cx = pickCenter(bw);
@@ -320,7 +324,7 @@ export function drawConsole(ctx) {
       const cd = (h.skillCds && h.skillCds[slotIdx]) || 0;
       const isSpell = !!(sk && sk.type === 'spell');
       const charges = isSpell ? ((h.skillCharges && h.skillCharges[slotIdx]) || 0) : 0;
-      const maxCh = isSpell ? skillMaxCharges(sk.id, sl.rank || 1) : 0;
+      const maxCh = isSpell ? heroSkillMaxCharges(h, sk.id, sl.rank || 1) : 0;
       const noRes = !!(sk && (isSpell ? charges <= 0 : ((sk.stamina || 0) > 0 && h.stamina < sk.stamina)));
 
       drawSocketFrame(ctx, sx, sockY, sockSize, {
@@ -395,8 +399,9 @@ export function drawConsole(ctx) {
   const uGap = 4;
   const utilX = Math.min(rightOrbCX + orbDia * 0.5 + 8, U.W - padR - uBtn - 8);
   const utilTopY = botY - (uBtn * 2 + uGap);
-  const bagNew = h.bag && h.bag.length > 0;
   const inCamp = G.scene === 'camp';
+  const bagUsed = inCamp ? (h.bag ? h.bag.length : 0) : bagUsedCells(h.bag);
+  const bagNew = bagUsed > 0;
   // 铁砧是基地的功能：局内出生点旁虽然放着一座，但不能用（和按 E 一样）
   const nearForge = !!(inCamp && G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 4.5);
   // 营地里背包就是仓库：这个按钮和 B / I / Tab 一样打开仓库面板
@@ -405,7 +410,7 @@ export function drawConsole(ctx) {
   if (utilX >= rightOrbCX + orbDia * 0.5 + 2) {
     drawSocketFrame(ctx, utilX, utilTopY, uBtn, { active: bagOpen || isHover(utilX, utilTopY, uBtn, uBtn) });
     drawPxIcon(ctx, 'bag', utilX + uBtn * 0.5, utilTopY + uBtn * 0.5, 2);
-    if (bagNew) pxText(ctx, String(h.bag.length), utilX + uBtn - 3, utilTopY + 2, 0.85, '#f2cf78', 'right');
+    if (bagNew) pxText(ctx, String(bagUsed), utilX + uBtn - 3, utilTopY + 2, 0.85, (!inCamp && bagUsed >= BAG_CAP) ? '#ff8a7a' : '#f2cf78', 'right');
     addHit(utilX, utilTopY, uBtn, uBtn, () => {
       if (inCamp) { openCampTab('stash'); return; }
       U.invOpen = !U.invOpen; if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
@@ -426,6 +431,23 @@ export function drawConsole(ctx) {
     }, {
       title: '灰烬铁砧 [E]',
       body: nearForge ? '点击打开赌博盲盒与装备强化。' : (inCamp ? '走到基地里的灰烬铁砧旁使用。' : '回营地的灰烬铁砧才能使用。'),
+    });
+  }
+
+  const swBtnX = leftOrbCX - orbDia * 0.5 - uBtn - 8;
+  const swBtnY = botY - uBtn - 6;
+  if (swBtnX >= padL + 6) {
+    const hasAlt = !!(h.equip && h.equip.weapon2);
+    const swCd = (h.swapCd || 0) > 0;
+    drawSocketFrame(ctx, swBtnX, swBtnY, uBtn, {
+      active: hasAlt && isHover(swBtnX, swBtnY, uBtn, uBtn),
+      border: hasAlt ? '#8c6b32' : '#3a2d20',
+    });
+    drawPxIcon(ctx, 'swap', swBtnX + uBtn * 0.5, swBtnY + uBtn * 0.44, 1.8, hasAlt && !swCd ? 1 : 0.4);
+    pxText(ctx, 'X', swBtnX + uBtn * 0.5, swBtnY + uBtn - 8, 0.8, hasAlt ? '#f2d085' : '#6e6050', 'center');
+    addHit(swBtnX, swBtnY, uBtn, uBtn, () => { swapWeaponSlot(); }, {
+      title: '切换主/副武器 [X]',
+      body: '当前副武器：' + (hasAlt ? itemDisplayName(h.equip.weapon2) : '未装备') + '\n切回营地或局内随时按 X 切换（冷却 0.4s，法术记忆独立记录）。',
     });
   }
 

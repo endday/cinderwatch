@@ -1,11 +1,12 @@
 import { clamp } from '../core/util.js';
-import { RARITY, SLOT_NAME, SHRINE_TYPES } from '../data/items.js';
+import { RARITY, SLOT_NAME, SHRINE_TYPES, DATA_SOURCES } from '../data/items.js';
 import { CONTAINERS, CAMP_STATIONS } from '../data/camp.js';
+import { nearestChestGuard } from '../gameplay/containers.js';
 import { hasRiftKey } from '../gameplay/raid.js';
 import { G } from '../gameplay/state.js';
 import { fogExpAt } from '../gameplay/fog.js';
 import { getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
-import { pickupGroundLoot, itemDisplayName, itemSummary } from '../gameplay/inventory.js';
+import { pickupGroundLoot, itemDisplayName, itemSummary, isGearSlot, itemBaseSize, itemValuePerCell } from '../gameplay/inventory.js';
 import { U, hexCss, proj } from './context.js';
 import {
   addHit, hitContains, isHover, isAsciiOnly, textC, pxText, drawPxIcon, drawGothicPanel, drawWorldTag,
@@ -73,7 +74,19 @@ export function drawWorldOverlays(ctx) {
         const p = proj(c.x, c.y + 0.9, c.z);
         if (!p || !p.on) continue;
         const def = CONTAINERS[c.kind] || CONTAINERS.crate;
-        drawWorldTag(ctx, p.x, p.y, (c.customName || def.name) + ' [E]', c.kind === 'safe' ? '#ff7a48' : '#e6c07a', 'rgba(18,14,10,0.85)');
+        const guard = (c.kind === 'relic' || c.kind === 'safe') ? nearestChestGuard(c, 14) : null;
+        const gTxt = guard ? ((guard.def && guard.def.boss) ? ' · 首领看守' : ' · 精英看守') : '';
+        drawWorldTag(ctx, p.x, p.y, (c.customName || def.name) + gTxt + ' [E]', c.kind === 'safe' ? '#ff7a48' : '#e6c07a', 'rgba(18,14,10,0.85)');
+      }
+      if (G.B && G.B.deepBorder && G.B.deepBorder.gates) {
+        const z0 = G.B.deepBorder.z;
+        for (const gate of G.B.deepBorder.gates) {
+          if (Math.hypot(hero.x - gate.x, hero.z - z0) > 14) continue;
+          const gy = G.B.heightAt ? G.B.heightAt(gate.x, z0) : hero.y;
+          const p = proj(gate.x, gy + 2.8, z0);
+          if (!p || !p.on) continue;
+          drawWorldTag(ctx, p.x, p.y, (gate.name || '深区入口') + ' · 建议点火把', '#f2b866', 'rgba(18,12,10,0.82)');
+        }
       }
       for (const cp of (G.corpses || [])) {
         if (!cp || cp.looted || Math.hypot(cp.x - hero.x, cp.z - hero.z) > 9) continue;
@@ -193,8 +206,8 @@ export function drawWorldOverlays(ctx) {
 }
 
 export function drawHoverTooltip(ctx) {
-  // 右键菜单开着时不画悬停提示：菜单自己有说明栏，两个框叠在一起会挡住东西
-  if (!U.inside || U._isTouch || U.itemMenu) return;
+  // 右键菜单开着或拖拽移动格子时不画悬停提示，避免遮挡目标格
+  if (!U.inside || U._isTouch || U.itemMenu || (U.invMove && (U.invMove.dragging || U.invMove.tapMode))) return;
   let tip = null;
   for (let i = U._hits.length - 1; i >= 0; i--) {
     const h = U._hits[i];
@@ -213,11 +226,18 @@ export function drawHoverTooltip(ctx) {
   if (tip.item) {
     const it = tip.item;
     const rc = RARITY[it.rarity] ? RARITY[it.rarity].color : '#ddd';
+    const [ibw, ibh] = itemBaseSize(it);
     title = itemDisplayName(it);
     titleCol = rc;
-    lines.push((SLOT_NAME[it.slot] || it.slot) + ' · ' + (RARITY[it.rarity] ? RARITY[it.rarity].name : '普通'));
+    const srcTag = it.source && DATA_SOURCES[it.source] ? (' · ' + DATA_SOURCES[it.source]) : '';
+    const sizeInfo = ' · ' + ibw + '×' + ibh + '格' + (!isGearSlot(it.slot) ? (' · ' + itemValuePerCell(it) + '金/格') : '') + srcTag;
+    lines.push((SLOT_NAME[it.slot] || it.slot) + ' · ' + (RARITY[it.rarity] ? RARITY[it.rarity].name : '普通') + sizeInfo);
     lines.push(itemSummary(it));
     if (it.legendaryDesc) lines.push('★ ' + it.legendaryDesc);
+    else if (it.setId) {
+      const cnt = (G.hero && G.hero.stats && G.hero.stats.setCounts && G.hero.stats.setCounts[it.setId]) || 0;
+      lines.push('套装(' + cnt + '/5) 2件:' + (it.setDesc2 || ''));
+    }
     if (tip.eqSlot && G.hero && G.hero.equip && G.hero.equip[tip.eqSlot]) {
       const eq = G.hero.equip[tip.eqSlot];
       lines.push('--- 当前穿戴 ---');

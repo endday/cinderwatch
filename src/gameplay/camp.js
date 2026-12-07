@@ -4,17 +4,17 @@ import { BUS } from '../core/bus.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { calcXpNext, calcSalvageGold, PIONEER_MAX_LVL } from '../core/formulas.js';
 import {
-  BASE_UPGRADES, upgradeCost, stashCapOf, safeCapOf, potionsOf, sellMultOf,
+  BASE_UPGRADES, upgradeCost, stashCapOf, safeCapOf, potionsOf, sellMultOf, RIFT_KEY,
   BOUNTIES, BOUNTY_SLOTS, BOUNTY_REROLL, BOUNTY_MAX_STATS, insuranceCost, pioneerPerkOf,
 } from '../data/camp.js';
 import { SKILLS, skillMaxCharges } from '../data/skills.js';
-import { RARITY } from '../data/items.js';
+import { RARITY, CONSUMABLES, EQUIP_SLOTS, SLOT_NAME, newEquipState } from '../data/items.js';
 import { DEFAULT_MAP_ID } from '../data/maps.js';
 import { G, CAMP } from './state.js';
 import { starterGear } from './hero.js';
 import {
-  recalcHeroStats, equipItem, salvageItem, addConsumableToBag,
-  countBagConsumable, calcRaidLootValue, weaponClassOf,
+  recalcHeroStats, equipItem, salvageItem, salvageValue, addConsumableToBag,
+  countBagConsumable, calcRaidLootValue, weaponClassOf, clearItemGridPos,
 } from './inventory.js';
 import { refillSkillCharges } from './skills.js';
 import { openRiftPortal, findSpawnSpot } from './floor.js';
@@ -23,14 +23,15 @@ import { revealFogDisc } from './fog.js';
 import { surfaceY } from './physics.js';
 import { checkCampQuest, checkRaidQuestOnExtract } from './quests.js';
 
-const SLOTS = ['weapon', 'shield', 'armor', 'helm'];
+const SLOTS = EQUIP_SLOTS;
 
-export const CAMP_SAVE_VERSION = 3;
+export const CAMP_SAVE_VERSION = 4;
 
 export function newCampState() {
   return {
     version: CAMP_SAVE_VERSION,
-    gold: 0, stash: [], equip: { weapon: null, shield: null, armor: null, helm: null },
+    gold: 0, stash: [], equip: newEquipState(),
+    lastLoadout: null,
     lvl: 1, xp: 0,
     skills: [null, { id: 'warcry', rank: 1 }, null],
     learnedSkills: ['warcry'],
@@ -73,7 +74,19 @@ export function loadCamp(storage = null) {
     }
     c.stash = (Array.isArray(d.stash) ? d.stash : []).filter(isItem).slice(0, stashCapOf(c.up, c.lvl));
     if (d.equip && typeof d.equip === 'object') {
-      for (const s of SLOTS) c.equip[s] = isItem(d.equip[s]) && d.equip[s].slot === s ? d.equip[s] : null;
+      for (const s of SLOTS) {
+        const expected = s === 'weapon2' ? 'weapon' : s;
+        c.equip[s] = isItem(d.equip[s]) && d.equip[s].slot === expected ? d.equip[s] : null;
+      }
+    }
+    if (d.lastLoadout && typeof d.lastLoadout === 'object') {
+      c.lastLoadout = {
+        equip: Object.fromEntries(SLOTS.map(s => {
+          const r = d.lastLoadout.equip && d.lastLoadout.equip[s];
+          return [s, (r && typeof r === 'object') ? { uid: r.uid ?? null, baseId: r.baseId || null, name: r.name || '' } : null];
+        })),
+        skills: Array.isArray(d.lastLoadout.skills) ? d.lastLoadout.skills.slice(0, 3) : null,
+      };
     }
     const learned = new Set(['warcry']);
     if (Array.isArray(d.learnedSkills)) {
@@ -249,6 +262,7 @@ export const stashFree = () => stashCapOf(CAMP.up, CAMP.lvl) - CAMP.stash.length
 
 export function campStore(it) {
   if (!it) return false;
+  clearItemGridPos(it);
   // 技能书带回营地直接学会（已学过的放仓库卖钱）
   if (it.slot === 'skillbook' && it.skillId && learnSkill(it.skillId)) {
     return true;
@@ -275,6 +289,12 @@ export function syncHeroFromCamp(h, inCamp) {
   h.skillCds = [0, 0, 0];
   h.pendingPicks = 0;
   h.skillChoice = null;
+  if (inCamp && CAMP.equip) {
+    for (const s of SLOTS) {
+      if (!(s in CAMP.equip)) CAMP.equip[s] = null;
+      if (CAMP.equip[s] && '_charges' in CAMP.equip[s]) delete CAMP.equip[s]._charges;
+    }
+  }
   h.equip = CAMP.equip;
   h.bag = inCamp ? CAMP.stash : [];
   h.safe = new Array(safeCapOf(CAMP.up)).fill(null);
@@ -282,17 +302,26 @@ export function syncHeroFromCamp(h, inCamp) {
   recalcHeroStats(h, true);
   refillSkillCharges(h);
 
-  // 进局出发时补齐基础随身补给（药水、火把；拿短弓自带 40 支箭）
+  // 进局出发时补齐基础随身补给（药水、火把；主手或副手拿弓弩自带 40 支箭）
   if (!inCamp) {
     // 优先从仓库带消耗品，不够则保底发基础火把和箭矢方便开荒
     for (let i = CAMP.stash.length - 1; i >= 0; i--) {
       const it = CAMP.stash[i];
       if (it && it.slot === 'consumable') {
-        if (addConsumableToBag(h, it.cid, it.qty || 1) === 0) CAMP.stash.splice(i, 1);
+        const orig = it.qty || 1;
+        const rem = addConsumableToBag(h, it.cid, orig);
+        if (rem <= 0) {
+          CAMP.stash.splice(i, 1);
+        } else if (rem < orig) {
+          const def = CONSUMABLES[it.cid];
+          it.qty = rem;
+          if (def) { it.value = def.value * rem; it.power = it.value; }
+        }
       }
     }
     if (countBagConsumable(h, 'torch') < 2) addConsumableToBag(h, 'torch', 2 - countBagConsumable(h, 'torch'));
-    if (weaponClassOf(h.equip.weapon) === 'bow' && countBagConsumable(h, 'arrow') < 40) {
+    const hasBowEquipped = weaponClassOf(h.equip.weapon) === 'bow' || (h.equip.weapon2 && weaponClassOf(h.equip.weapon2) === 'bow');
+    if (hasBowEquipped && countBagConsumable(h, 'arrow') < 40) {
       addConsumableToBag(h, 'arrow', 40 - countBagConsumable(h, 'arrow'));
     }
   }
@@ -495,9 +524,13 @@ export function settleRaid(kind) {
     report.goldLost = G.raidGold;
     for (const it of safe) campStore(it);
     CAMP.deaths++;
-    CAMP.equip = { weapon: null, shield: null, armor: null, helm: null };
+    CAMP.equip = newEquipState();
   }
-  for (const it of gear.concat(bag, safe)) if (it) it.insured = false;
+  for (const it of gear.concat(bag, safe)) {
+    if (!it) continue;
+    it.insured = false;
+    if ('_charges' in it) delete it._charges;
+  }
   syncHeroToCamp(h);
   ensureStarterKit();
   CAMP.startFloor = clamp(CAMP.startFloor, 0, CAMP.unlockedFloor);
@@ -515,6 +548,13 @@ export function settleRaid(kind) {
 export function departRaid() {
   if (G.scene !== 'camp' || G.phase !== 'play' || !G.hero) return false;
   ensureStarterKit();
+  CAMP.lastLoadout = {
+    equip: Object.fromEntries(SLOTS.map(s => {
+      const it = CAMP.equip[s];
+      return [s, it ? { uid: it.uid ?? null, baseId: it.baseId || null, name: it.name || '' } : null];
+    })),
+    skills: Array.isArray(CAMP.skills) ? CAMP.skills.map(s => (s ? { id: s.id, rank: s.rank } : null)) : null,
+  };
   CAMP.runs++;
   CAMP.startFloor = clamp(CAMP.startFloor | 0, 0, CAMP.unlockedFloor | 0);
   saveCamp();
@@ -570,6 +610,7 @@ export function unequipToStash(slot) {
     return false;
   }
   h.equip[slot] = null;
+  if ('_charges' in it) delete it._charges;
   CAMP.stash.unshift(it);
   recalcHeroStats(h, false);
   BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
@@ -579,6 +620,83 @@ export function unequipToStash(slot) {
 export function sellFromStash(idx) {
   if (G.scene !== 'camp') return false;
   return salvageItem(idx);
+}
+
+// 一键卖出仓库中的所有非任务杂物（绝不触碰裂隙钥匙与首领核心）
+export function sellAllJunkInStash() {
+  if (G.scene !== 'camp') return { count: 0, gold: 0 };
+  let count = 0;
+  let gold = 0;
+  for (let i = CAMP.stash.length - 1; i >= 0; i--) {
+    const it = CAMP.stash[i];
+    if (!it || it.slot !== 'junk' || it.questItem || it.noSafe || it.junk === RIFT_KEY.id) continue;
+    const val = salvageValue(it);
+    gold += val;
+    count++;
+    CAMP.stash.splice(i, 1);
+  }
+  if (count > 0) {
+    CAMP.gold += gold;
+    saveCamp();
+    const h = G.hero;
+    BUS.emit('sfx', { name: 'coin', x: h ? h.x : 0, z: h ? h.z : 0, gain: 0.85, p: 0.55 });
+  }
+  return { count, gold };
+}
+
+// 一键从仓库复原上一次出发时的 10 槽配装与技能配置
+export function restoreLastLoadout() {
+  if (G.scene !== 'camp' || !G.hero || !CAMP.lastLoadout) return { restored: 0, missing: [] };
+  const savedEquip = CAMP.lastLoadout.equip || {};
+  const matchRef = (it, ref) => {
+    if (!it || !ref) return false;
+    if (ref.uid != null && it.uid != null) return it.uid === ref.uid;
+    return it.name === ref.name && (!ref.baseId || it.baseId === ref.baseId);
+  };
+  let restored = 0;
+  const missing = [];
+  for (const s of SLOTS) {
+    const ref = savedEquip[s];
+    if (!ref) continue;
+    if (matchRef(CAMP.equip[s], ref)) continue;
+    const alt = s === 'weapon' ? 'weapon2' : (s === 'weapon2' ? 'weapon' : null);
+    if (alt && matchRef(CAMP.equip[alt], ref)) {
+      const tmp = CAMP.equip[s] || null;
+      CAMP.equip[s] = CAMP.equip[alt];
+      CAMP.equip[alt] = tmp;
+      restored++;
+      continue;
+    }
+    const idx = CAMP.stash.findIndex(it => matchRef(it, ref));
+    if (idx >= 0) {
+      const found = CAMP.stash.splice(idx, 1)[0];
+      const old = CAMP.equip[s];
+      if (old) CAMP.stash.push(old);
+      CAMP.equip[s] = found;
+      restored++;
+    } else {
+      missing.push({ slot: s, name: ref.name, slotLabel: SLOT_NAME[s] || s });
+    }
+  }
+  if (Array.isArray(CAMP.lastLoadout.skills)) {
+    for (const i of [1, 2]) {
+      const sk = CAMP.lastLoadout.skills[i];
+      if (sk && SKILLS[sk.id] && (CAMP.learnedSkills || []).includes(sk.id)) {
+        if (i === 1 || (CAMP.lvl || 1) >= 3) {
+          CAMP.skills[i] = { id: sk.id, rank: sk.rank || 1 };
+          if (G.hero.skillSlots) G.hero.skillSlots[i] = { id: sk.id, rank: sk.rank || 1 };
+        }
+      }
+    }
+  }
+  G.hero.equip = CAMP.equip;
+  recalcHeroStats(G.hero, false);
+  refillSkillCharges(G.hero);
+  saveCamp();
+  if (restored > 0) {
+    BUS.emit('sfx', { name: 'buildDone', x: G.hero.x, z: G.hero.z, gain: 0.8, p: 0.45 });
+  }
+  return { restored, missing };
 }
 
 export function buyUpgrade(id) {

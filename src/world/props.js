@@ -898,6 +898,60 @@ export function buildCampFence(B, ctx, chunk, rng) {
   ctx.put(T, 0, 0, { y: 0, ao: null });
 }
 
+// 深区边界要塞石墙：按区块裁剪渲染高墙垛口与三座城门的火盆石柱
+export function buildDeepBorderWall(B, ctx, chunk, rng) {
+  const db = B.deepBorder;
+  if (!db || !B.wallSegments || !B.wallSegments.length) return;
+  const z0 = db.z;
+  const halfThick = db.halfThick || 2.0;
+  if (chunk.zMax < z0 - halfThick - 3 || chunk.zMin > z0 + halfThick + 3) return;
+
+  const T = new Soup();
+  const thick = halfThick * 2;
+  for (const seg of B.wallSegments) {
+    const sx0 = Math.max(seg.x0, chunk.xMin);
+    const sx1 = Math.min(seg.x1, chunk.xMax);
+    if (sx1 <= sx0 + 0.05) continue;
+    const bays = Math.max(1, Math.round((sx1 - sx0) / 4.0));
+    const bw = (sx1 - sx0) / bays;
+    for (let k = 0; k < bays; k++) {
+      const mx = sx0 + (k + 0.5) * bw;
+      const y = ctx.H(mx, z0);
+      const wh = rng.range(4.0, 4.8);
+      const c = mixC(COL.stoneD, COL.stone, rng() * 0.45);
+      // 城墙主体（向下延展 1.4m 贴合坡地）
+      T.box(bw + 0.14, wh + 1.4, thick * 0.92, mx, y + (wh - 1.4) * 0.5, z0, c, { l: L_MASON, jit: 0.04 });
+      // 墙顶垛口齿
+      if ((Math.round(mx) & 1) === 0 || bw > 2.6) {
+        T.box(Math.min(1.5, bw * 0.55), 0.75, 0.55, mx, y + wh + 0.35, z0 + halfThick * 0.65, mulC(c, 1.08), { l: L_MASON, jit: 0.03 });
+        T.box(Math.min(1.5, bw * 0.55), 0.75, 0.55, mx, y + wh + 0.35, z0 - halfThick * 0.65, mulC(c, 1.08), { l: L_MASON, jit: 0.03 });
+      }
+      // 墙脚扶壁巨石，防止穿帮
+      if (k % 2 === 0) {
+        T.rock(0.95, mx, y + 0.35, z0 + halfThick * 0.9, mulC(COL.stoneD, 0.85), { sq: 0.7 });
+        T.rock(0.95, mx, y + 0.35, z0 - halfThick * 0.9, mulC(COL.stoneD, 0.85), { sq: 0.7 });
+      }
+    }
+  }
+
+  for (const gate of (db.gates || [])) {
+    for (const side of [-1, 1]) {
+      const px = gate.x + side * (gate.halfW + 1.05);
+      if (px < chunk.xMin || px >= chunk.xMax) continue;
+      const py = ctx.H(px, z0);
+      // 城门石柱底座、柱身、柱帽
+      T.box(2.3, 1.4, thick + 0.6, px, py + 0.3, z0, COL.stoneD, { l: L_MASON, jit: 0.03 });
+      T.box(1.9, 4.4, thick + 0.2, px, py + 3.0, z0, mulC(COL.stone, 0.92), { l: L_MASON, jit: 0.03 });
+      T.box(2.35, 0.45, thick + 0.65, px, py + 5.3, z0, COL.stoneL, { l: L_MASON });
+      // 柱顶铁火盆
+      T.cyl(0.55, 0.28, px, py + 5.65, z0, COL.iron, { n: 8, l: L_METAL, rt: 1.3 });
+      T.box(0.55, 0.16, 0.55, px, py + 5.82, z0, COL.ember, { emis: 0.65, jit: 0 });
+      ctx.addFire(px, py + 5.85, z0, 0.75);
+    }
+  }
+  ctx.put(T, 0, 0, { y: 0, ao: null });
+}
+
 export const POI_BUILDERS = {
   keep: buildKeepAt,
   cave: buildCaveAt,

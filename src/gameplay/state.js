@@ -1,10 +1,13 @@
+import { newEquipState } from '../data/items.js';
+
 // CAMP 是局外的持久状态（基地）：仓库、带入的装备、永久的等级和已学会的技能、主线进度、基地升级、统计。
 // G.gold 在局内指向 G.raidGold（本局搜到的，撤离才入库），其它时候指向 CAMP.gold。
 export const CAMP = {
-  version: 3,
+  version: 4,
   gold: 0,
   stash: [],
-  equip: { weapon: null, shield: null, armor: null, helm: null },
+  equip: newEquipState(),
+  lastLoadout: null,
   lvl: 1, xp: 0,
   skills: [null, { id: 'warcry', rank: 1 }, null], // 第 1 槽由武器武技决定，第 2 槽开局自带战吼统御
   learnedSkills: ['warcry'],

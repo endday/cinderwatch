@@ -1,43 +1,67 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import { BUS } from '../src/core/bus.js';
 import { calcXpNext } from '../src/core/formulas.js';
-import { WEAPON_TYPES, ITEM_BASES, CONSUMABLES } from '../src/data/items.js';
+import {
+  WEAPON_TYPES, ITEM_BASES, CONSUMABLES, GEAR_SLOTS, EQUIP_SLOTS,
+  AFFIXES, LEGENDARY_UNIQUES, SET_DEFS, STAT_CAPS,
+} from '../src/data/items.js';
+import { OPEN_DATA_META, OPEN_DATA_LICENSES } from '../src/data/license.js';
 import { SKILLS, SKILL_IDS, LEARNABLE_SKILL_IDS, skillMaxCharges } from '../src/data/skills.js';
 import { RAID_MAPS } from '../src/data/maps.js';
 const MAP_ASHEN_EDGE = RAID_MAPS.ashen_edge;
 import { QUESTS } from '../src/data/quests.js';
 import {
-  CONTAINERS, BOSS_CORE, RIFT_KEY,
+  CONTAINERS, POI_CONTAINERS, BOSS_CORE, RIFT_KEY, JUNK,
   PIONEER_PERKS, lootTimeMulOf, insuranceCost, stashCapOf, sellMultOf, extractTimeOf,
 } from '../src/data/camp.js';
 
 import { genRaidLayout } from '../src/world/layout.js';
-import { buildBoard } from '../src/world/terrain.js';
+import { buildBoard, ensureChunksAround } from '../src/world/terrain.js';
 
 import { G, CAMP } from '../src/gameplay/state.js';
-import { createHero, updateHero, cancelChannel, CHARGE_ENTER_T, CHARGE_FULL_T, CHARGE_BURST_DUR, STAMINA_REGEN_DELAY, getHeroChargeProgress, getChargePalette } from '../src/gameplay/hero.js';
+import {
+  createHero, updateHero, cancelChannel, CHARGE_ENTER_T, CHARGE_FULL_T, CHARGE_BURST_DUR,
+  STAMINA_REGEN_DELAY, getHeroChargeProgress, getChargePalette, getHeroChargeFullT,
+} from '../src/gameplay/hero.js';
+import { isWalkable, resolveMove } from '../src/gameplay/physics.js';
+import { populateFloor } from '../src/gameplay/floor.js';
 import {
   recalcHeroStats, rollItem, rollJunk, rollConsumable, rollSkillBook, rollBossCore,
-  addConsumableToBag, countBagConsumable, consumeBagItem,
+  addConsumableToBag, countBagConsumable, consumeBagItem, pickupGroundLoot, equipItem,
   safeStore, safeTake, calcRaidLootValue,
+  itemStatRows, salvageValue, craftBasicWeapon, BASIC_WEAPON_COST,
+  BAG_COLS, BAG_ROWS, BAG_CAP, itemBaseSize, itemGridSize, itemValuePerCell,
+  bagUsedCells, placeItemInBag, moveBagItem, rotateBagItem, sortBagGrid,
+  swapWeaponSlot, equipSecondaryWeapon,
 } from '../src/gameplay/inventory.js';
 import {
   spendStamina, triggerHeroAttack, castSkillSlot, triggerHeroDodge,
-  useHealthPotion, useTorch, useHotbarSlot, triggerShove,
+  useHealthPotion, useTorch, useHotbarSlot, triggerShove, heroSkillMaxCharges,
 } from '../src/gameplay/skills.js';
 import { computeHeroVisionR, isHeroInDeepDark, resetFog, updateFog, fogLiveAt } from '../src/gameplay/fog.js';
-import { hitArpgMonster, hitHero } from '../src/gameplay/combat.js';
+import { hitArpgMonster, hitHero, performHeroMeleeHit } from '../src/gameplay/combat.js';
+import { updateAndDrawProjectiles } from '../src/gameplay/monsters.js';
 import { initMonsterAI, updateMonsterAI, handleNoiseEvent, alertNearbyAllies, onMonsterShotFromAfar } from '../src/gameplay/ai.js';
-import { beginOpenContainer, beginLootCorpse } from '../src/gameplay/containers.js';
+import {
+  scatterContainers, beginOpenContainer, openContainer, beginLootCorpse, lootCorpse,
+  nearestChestGuard, pickRandomConsumable,
+} from '../src/gameplay/containers.js';
 import { updateRaid, beginExtract, EXTRACT_TIME, RAID_LIMIT, STORM_WARN_TIME } from '../src/gameplay/raid.js';
 import { currentQuest, checkCampQuest } from '../src/gameplay/quests.js';
-import { newCampState, ensureStarterKit, learnSkill, equipSkillToSlot, settleRaid, awardPioneerXp, loadCamp, CAMP_SAVE_VERSION } from '../src/gameplay/camp.js';
+import {
+  newCampState, ensureStarterKit, learnSkill, equipSkillToSlot, settleRaid,
+  awardPioneerXp, loadCamp, CAMP_SAVE_VERSION, departRaid, sellAllJunkInStash,
+  restoreLastLoadout, syncHeroFromCamp,
+} from '../src/gameplay/camp.js';
 import { FX, clearFX } from '../src/render/fx.js';
 import { clearFloaters } from '../src/gameplay/combat-text.js';
 import { U, INTERACT_RANGE, findNearbyInteract, tryInteract } from '../src/ui/context.js';
 import { drawMobileConsole } from '../src/ui/hud-mobile.js';
+import { drawInventoryModal, drawForgeModal } from '../src/ui/modals.js';
+import { drawCampPanel } from '../src/ui/camp.js';
 
 function makeTestHero(x = 0, z = 0) {
   const h = createHero(x, 0, z);
@@ -756,7 +780,7 @@ test('V1.3 mobile HUD: 独立交互按钮与普攻蓄力进度圆环布局无遮
       createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
       putImageData() {},
       arc(cx, cy, r, start, end) { arcCalls.push({ cx, cy, r, start, end }); },
-      fillText(str, x, y) { textCalls.push({ str: String(str), x, y }); },
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
     };
     return { ctx, arcCalls, textCalls };
   };
@@ -871,5 +895,721 @@ test('V1.3 mobile HUD: 独立交互按钮与普攻蓄力进度圆环布局无遮
     G.stations = prevState.stations;
     G.shrines = prevState.shrines;
     G.chests = prevState.chests;
+  }
+});
+
+test('V1.3 deep border: 暗区石墙阻挡移动与视线，仅保留 3 座城门通行', () => {
+  withCleanRaidState(() => {
+    const B = buildBoard(42, 0, {}, 'raid_fixed', { mapId: 'ashen_edge' });
+    G.B = B;
+    G.chests = [];
+    G.shrines = [];
+    G.forge = null;
+
+    // 非城门位置必须被石墙完全封死（无法通行、无视线、阻挡慢速弹道）
+    for (const x of [-100, -30, 30, 100]) {
+      assert.equal(isWalkable(B, x, -46, 0.35), false, `非城门 x=${x} 应禁止行走穿越`);
+      assert.equal(B.hasLineOfSight(x, -38, x, -54), false, `非城门 x=${x} 应阻挡穿墙视线`);
+      assert.equal(B.isBlockedByWall(x, -46, 0.12), true, `非城门 x=${x} 应拦截弹道`);
+    }
+
+    // 三座城门（西/中/东）必须可通行且视线通畅
+    for (const gx of [-63.4, 0, 63.4]) {
+      assert.equal(isWalkable(B, gx, -46, 0.35), true, `城门 gx=${gx} 应允许通行`);
+      assert.equal(B.hasLineOfSight(gx, -38, gx, -54), true, `城门 gx=${gx} 应保持视线通畅`);
+    }
+
+    // 连续步进 resolveMove 不能顶墙偷渡进入深区
+    const mover = { x: -30, y: 0, z: -40, rad: 0.35 };
+    for (let i = 0; i < 40; i++) resolveMove(B, mover, mover.x, mover.z - 0.35);
+    assert.ok(mover.z >= -44 + mover.rad - 0.15, `沿 x=-30 向北步进应被石墙挡在墙南侧 (z=${mover.z})`);
+
+    // 从中门（x=0）可以顺利穿过进入深区
+    const gateMover = { x: 0, y: 0, z: -40, rad: 0.35 };
+    for (let i = 0; i < 40; i++) resolveMove(B, gateMover, 0, gateMover.z - 0.35);
+    assert.ok(gateMover.z < -50, `从 x=0 城门步进应顺利进入深区 (z=${gateMover.z})`);
+  });
+});
+
+test('V1.3 tutorial raid: 引导局同样保留全图守卫、精英与首领，仅保出生点安全', () => {
+  withCleanRaidState(() => {
+    const B = buildBoard(42, 0, {}, 'raid_fixed', { mapId: 'ashen_edge', tutorial: true });
+    G.B = B;
+    populateFloor(B, false);
+
+    let total = 0, elites = 0, boss = 0;
+    for (const st of B.chunkStates.values()) {
+      for (const pk of st.packs) {
+        for (const mem of pk.members) {
+          total++;
+          if (mem.elite || mem.role === 'elite') elites++;
+          if (mem.role === 'boss' || mem.type === 'giant') boss++;
+          const distSpawn = Math.hypot(mem.x - G.hero.x, mem.z - G.hero.z);
+          assert.ok(distSpawn >= 10, `引导局不应在英雄出生点 10m 内刷怪 (d=${distSpawn})`);
+        }
+      }
+    }
+    assert.ok(total >= 41, `引导局应刷出全图怪物 (实际 ${total})`);
+    assert.ok(elites >= 4, `引导局应保留全部 4 只精英 (实际 ${elites})`);
+    assert.ok(boss >= 1, `引导局应保留深区首领 (实际 ${boss})`);
+  });
+});
+
+test('V1.3 high-tier chests: 圣物匣与警报保险箱均紧邻首领/精英守卫并触发警觉', () => {
+  withCleanRaidState(() => {
+    assert.ok(!POI_CONTAINERS.courtyard.includes('relic') && !POI_CONTAINERS.courtyard.includes('safe') && !POI_CONTAINERS.courtyard.includes('coffin'),
+      '外围废弃哨所不应配置高阶箱子');
+
+    const guards = (MAP_ASHEN_EDGE.spawns || []).filter(sp => sp.role === 'boss' || sp.role === 'elite');
+    for (const seed of [42, 7, 99]) {
+      const B = buildBoard(seed, 0, {}, 'raid_fixed', { mapId: 'ashen_edge' });
+      G.B = B;
+      scatterContainers(B, -34, 86);
+      const relics = G.containers.filter(c => c.kind === 'relic');
+      const safes = G.containers.filter(c => c.kind === 'safe');
+      assert.ok(relics.length >= 3, `seed=${seed} 应有至少 3 个地标圣物匣`);
+      assert.ok(safes.length >= 1, `seed=${seed} 应有至少 1 个激活的警报保险箱`);
+
+      for (const c of [...relics, ...safes]) {
+        const minDist = Math.min(...guards.map(g => Math.hypot(c.x - g.x, c.z - g.z)));
+        assert.ok(minDist <= 12, `seed=${seed} 高阶箱 ${c.kind} (${c.x.toFixed(1)}, ${c.z.toFixed(1)}) 距离守卫 ${minDist.toFixed(1)}m > 12m`);
+      }
+    }
+
+    // nearestChestGuard 仅锁定存活首领/精英，beginOpenContainer 惊醒附近守卫
+    const h = makeTestHero(0, 0);
+    G.hero = h;
+    const elite = makeDummyMon({ uid: 101, role: 'elite', elite: true, x: 5, z: 0, def: { name: '黑铁骑士', armorType: 'heavy', boss: false } });
+    const deadElite = makeDummyMon({ uid: 102, role: 'elite', elite: true, dead: true, hp: 0, x: 2, z: 0 });
+    G.mons = [deadElite, elite];
+    const chest = { kind: 'relic', x: 1.5, y: 0, z: 0, opened: false, _savedProg: 0 };
+    assert.equal(nearestChestGuard(chest, 14), elite);
+
+    G.channel = null;
+    assert.equal(beginOpenContainer(chest), true);
+    assert.equal(elite.aggro, true);
+    assert.equal(elite.aiState, 'combat');
+    assert.equal(elite.alert, 100);
+    G.channel = null;
+  });
+});
+
+test('V1.3 low prop occlusion: 倒木/木栅栏/推车不加入视线遮挡体', () => {
+  withCleanRaidState(() => {
+    const B = buildBoard(42, 0, {}, 'raid_fixed', { mapId: 'ashen_edge' });
+    G.B = B;
+    ensureChunksAround(B, 0, 40, 2);
+    for (const ch of B.activeChunks.values()) {
+      for (const cap of ch.occluders.capsules) {
+        assert.ok(cap.r >= 0.45, `低矮道路障碍不应成为视线遮挡胶囊体 (r=${cap.r})`);
+      }
+    }
+    const floraSrc = fs.readFileSync(new URL('../src/world/flora.js', import.meta.url), 'utf8');
+    assert.ok(floraSrc.includes('o.occlude === true'), 'flora.js 胶囊体遮挡应显式要求 o.occlude === true');
+    assert.ok(!floraSrc.includes('chunk.occluders && (o.colLen || r * 2) >= 2.0'), '不应再把 >=2m 低矮木桩/栅栏一律当成遮挡体');
+  });
+});
+
+test('V1.3 bow craft & arrow UX: 短弓锻造无刷金漏洞、箭矢说明清晰且掉率随持弓动态调整', () => {
+  withCleanRaidState(() => {
+    // 1. 铁砧直锻基础武器规则校验
+    G.scene = 'camp';
+    const h = makeTestHero(0, 0);
+    G.hero = h;
+    CAMP.gold = 100;
+    CAMP.stash.length = 0;
+
+    const bow = craftBasicWeapon('shortbow');
+    assert.ok(bow && bow.baseId === 'shortbow' && bow.slot === 'weapon', '应能在营地锻造出猎人短弓');
+    assert.equal(CAMP.gold, 100 - BASIC_WEAPON_COST);
+    assert.equal(CAMP.stash[0], bow);
+
+    // 金币不足、仓库已满、局内均禁止锻造
+    CAMP.gold = BASIC_WEAPON_COST - 1;
+    assert.equal(craftBasicWeapon('shortbow'), null);
+
+    CAMP.gold = 500;
+    const cap = stashCapOf(CAMP.up, CAMP.lvl);
+    while (CAMP.stash.length < cap) CAMP.stash.push(rollJunk('ore'));
+    assert.equal(craftBasicWeapon('greatsword'), null);
+
+    G.scene = 'raid';
+    CAMP.stash.length = 0;
+    assert.equal(craftBasicWeapon('shortbow'), null);
+
+    // 2. 满商队等级 + Lv.7 开拓者下，基础武器回收价始终低于售价（无刷金漏洞）
+    G.scene = 'camp';
+    CAMP.up = { trader: 3 };
+    CAMP.lvl = 7;
+    for (const id of ['shortbow', 'greatsword', 'emberstaff', 'blade']) {
+      for (let k = 0; k < 50; k++) {
+        const it = rollItem(0, 'common', 'weapon', id);
+        const val = salvageValue(it);
+        assert.ok(val < BASIC_WEAPON_COST, `${id} 回收价 (${val}) 必须低于锻造价 (${BASIC_WEAPON_COST})`);
+      }
+    }
+
+    // 3. 箭矢详情与快捷栏提示
+    const arrows = rollConsumable('arrow', 12);
+    const arrowRows = itemStatRows(arrows);
+    assert.ok(arrowRows.some(r => String(r.valText).includes('猎人短弓')), '箭矢属性行应明确提示需装备猎人短弓');
+    const gemRows = itemStatRows(rollJunk('gem'));
+    assert.equal(gemRows[0].label, '价值', '纯杂物第一行仍应保持价值');
+
+    G.scene = 'raid';
+    clearFloaters();
+    h.equip.weapon = rollItem(0, 'common', 'weapon', 'blade');
+    addConsumableToBag(h, 'arrow', 10);
+    useHotbarSlot(2);
+    assert.ok(G.floaters.some(f => f.text.includes('短弓')), '未装备短弓按箭矢槽应提示需先装备短弓');
+
+    // 4. 未带弓时大幅降低箭矢掉落占比；掉落弓时必附带箭矢
+    let noBowArrows = 0, bowArrows = 0;
+    const nSample = 400;
+    for (let i = 0; i < nSample; i++) {
+      if (pickRandomConsumable('green', h).cid === 'arrow') noBowArrows++;
+    }
+    const bowHero = makeTestHero(0, 0);
+    bowHero.equip.weapon = rollItem(0, 'common', 'weapon', 'shortbow');
+    for (let i = 0; i < nSample; i++) {
+      if (pickRandomConsumable('green', bowHero).cid === 'arrow') bowArrows++;
+    }
+    assert.ok(noBowArrows / nSample < 0.16, `未带弓时箭矢掉率应显著压低 (实测 ${noBowArrows}/${nSample})`);
+    assert.ok(bowArrows / nSample > 0.24, `持弓时箭矢补给率应保持正常 (实测 ${bowArrows}/${nSample})`);
+
+    // 开出或尸骸掉落短弓时，地面掉落物中应伴生箭矢
+    G.B = buildBoard(42, 0, {}, 'raid_fixed', { mapId: 'ashen_edge' });
+    let sawBowDrop = false;
+    const origRand = Math.random;
+    try {
+      let step = 0;
+      // 查找能出 shortbow 的确定性样本验证伴生箭矢
+      for (let s = 0; s < 120 && !sawBowDrop; s++) {
+        G.loot.length = 0;
+        const c = { kind: 'relic', x: 0, y: 0, z: 0, zone: 'red', opened: false, _savedProg: 0 };
+        openContainer(c);
+        const hasBow = G.loot.some(d => d.item && d.item.baseId === 'shortbow');
+        if (hasBow) {
+          sawBowDrop = true;
+          assert.ok(
+            G.loot.some(d => d.item && d.item.slot === 'consumable' && d.item.cid === 'arrow'),
+            '容器开出短弓时应伴生掉落箭矢',
+          );
+        }
+        step++;
+      }
+      assert.ok(step > 0 && sawBowDrop, '应在采样开箱中遇到短弓掉落并验证伴生箭矢');
+    } finally {
+      Math.random = origRand;
+    }
+  });
+});
+
+test('V1.3 grid inventory: 物品占位规格、空间排布、旋转、拖拽互换、碎片整理与真实名称显示', () => {
+  const prevDocument = globalThis.document;
+  const prevUi = { W: U.W, H: U.H, hits: U._hits.slice(), invOpen: U.invOpen, invTab: U.invTab, invSel: U.invSel, invMove: U.invMove, invConfirm: U.invConfirm, _bagGrid: U._bagGrid };
+  const makeMockCtx = () => {
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, fillRect() {}, strokeRect() {}, drawImage() {},
+      moveTo() {}, lineTo() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {}, arc() {},
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, textCalls };
+  };
+  globalThis.document = { createElement() { const m = makeMockCtx(); return { width: 0, height: 0, getContext() { return m.ctx; } }; } };
+
+  try {
+    withCleanRaidState(() => {
+      // 1. 校验不同品类与装备的 2D 占位大小及单格价值
+      assert.equal(BAG_COLS, 6);
+      assert.equal(BAG_ROWS, 4);
+      assert.equal(BAG_CAP, 24);
+      assert.deepEqual(itemBaseSize(rollItem(0, 'common', 'weapon', 'greatsword')), [2, 3]);
+      assert.deepEqual(itemBaseSize(rollItem(0, 'common', 'armor', 'plate')), [2, 3]);
+      assert.deepEqual(itemBaseSize(rollItem(0, 'common', 'weapon', 'blade')), [1, 3]);
+      assert.deepEqual(itemBaseSize(rollItem(0, 'common', 'weapon', 'shortbow')), [2, 2]);
+      assert.deepEqual(itemBaseSize(rollItem(0, 'common', 'weapon', 'sword')), [1, 2]);
+      assert.deepEqual(itemBaseSize(rollJunk('antique')), [2, 2]);
+      assert.deepEqual(itemBaseSize(rollJunk('goblet')), [1, 2]);
+      assert.deepEqual(itemBaseSize(rollJunk('heart')), [1, 2]);
+      assert.deepEqual(itemBaseSize(rollJunk('gem')), [1, 1]);
+      assert.deepEqual(itemBaseSize(rollBossCore()), [2, 2]);
+      assert.deepEqual(itemBaseSize(rollConsumable('potion', 2)), [1, 1]);
+      assert.deepEqual(itemBaseSize(rollConsumable('torch', 1)), [1, 2]);
+      assert.deepEqual(itemBaseSize(rollConsumable('arrow', 10)), [1, 2]);
+      assert.deepEqual(itemBaseSize(rollSkillBook('meteor')), [1, 2]);
+
+      const gem = rollJunk('gem');
+      const gemRows = itemStatRows(gem);
+      assert.equal(gemRows[0].label, '价值');
+      assert.equal(gemRows[1].label, '占位');
+      assert.ok(gemRows[1].valText.includes('1×1') && gemRows[1].valText.includes(String(itemValuePerCell(gem))));
+
+      // 2. 旋转、移动、单个互换与多格碰撞阻挡
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      h.bag = [];
+      const blade = rollItem(0, 'rare', 'weapon', 'blade'); // 1x3
+      const helm = rollItem(0, 'magic', 'helm', 'helm');   // 2x2
+      const pot = rollConsumable('potion', 2);             // 1x1
+      assert.equal(placeItemInBag(h.bag, blade, { gx: 0, gy: 0, rot: false, prepend: false }), true);
+      assert.equal(placeItemInBag(h.bag, helm, { gx: 1, gy: 0, rot: false, prepend: false }), true);
+      assert.equal(placeItemInBag(h.bag, pot, { gx: 5, gy: 3, rot: false, prepend: false }), true);
+
+      // blade 在 (0,0) 右边被 helm 挡住，自动寻找下方空闲处旋转成 3x1
+      assert.equal(rotateBagItem(h.bag, h.bag.indexOf(blade)), true);
+      assert.deepEqual(itemGridSize(blade), [3, 1]);
+      // 正方形 2x2 不可旋转
+      assert.equal(rotateBagItem(h.bag, h.bag.indexOf(helm)), false);
+      // 移动到真正空位 (4, 2) 成功，移动到已被 helm 占用的 (1, 0) 触发精确 1 对 1 互换（helm 落到 pot 原位 (4, 2) 所在的右下 2x2 空区），越界失败
+      const pIdx = h.bag.indexOf(pot);
+      assert.equal(moveBagItem(h.bag, pIdx, 4, 2, false), true);
+      assert.equal(pot.gx, 4);
+      assert.equal(pot.gy, 2);
+      assert.equal(moveBagItem(h.bag, pIdx, 1, 0, false), true); // 与 helm 单个互换
+      assert.equal(pot.gx, 1);
+      assert.equal(pot.gy, 0);
+      assert.equal(helm.gx, 4);
+      assert.equal(helm.gy, 2);
+      assert.equal(moveBagItem(h.bag, h.bag.indexOf(helm), 5, 0, false), false); // 越界
+
+      // 3. 碎片导致 2x2 暂无法拾取且留在地面，按整理后成功腾出 2x2 并拾取
+      h.bag = [];
+      // 在 6x4 里摆满 20 格，只留 (0,0),(5,0),(0,3),(5,3) 四个分散 1x1 空位
+      const blockers = [];
+      for (let y = 0; y < 4; y++) {
+        for (let x = 0; x < 6; x++) {
+          if ((x === 0 || x === 5) && (y === 0 || y === 3)) continue;
+          const j = rollJunk('ore');
+          placeItemInBag(h.bag, j, { gx: x, gy: y, prepend: false });
+          blockers.push(j);
+        }
+      }
+      assert.equal(bagUsedCells(h.bag), 20);
+      const antique = rollJunk('antique'); // 2x2
+      G.loot = [{ item: antique, x: 0.5, y: 0, z: 0.5, alive: true }];
+      clearFloaters();
+      assert.equal(pickupGroundLoot(0), false, '空位分散成单格时 2x2 物品应无法塞入');
+      assert.equal(G.loot.length, 1, '放不下时战利品应留在地面，不自动销毁分解');
+
+      assert.equal(sortBagGrid(h.bag), true);
+      assert.equal(pickupGroundLoot(0), true, '整理聚拢空位后应顺利拾取 2x2 古董匣');
+      assert.equal(G.loot.length, 0);
+      assert.ok(h.bag.includes(antique));
+      assert.equal(bagUsedCells(h.bag), 24);
+
+      // 背包满格时，袋中 1x2 短刃不得换下身上 2x3 巨剑（避免空间不足仍强行塞入）
+      h.equip.weapon = rollItem(0, 'rare', 'weapon', 'greatsword'); // 2x3
+      h.bag = [];
+      for (let i = 0; i < 22; i++) placeItemInBag(h.bag, rollJunk('shard'), { prepend: false });
+      const shortDagger = rollItem(0, 'magic', 'weapon', 'sword'); // 1x2
+      placeItemInBag(h.bag, shortDagger, { prepend: false });
+      assert.equal(bagUsedCells(h.bag), 24);
+      assert.equal(equipItem(shortDagger, h.bag.indexOf(shortDagger)), false, '24/24 满格时 1x2 不应能换下 2x3 巨剑');
+      assert.equal(h.equip.weapon.baseId, 'greatsword');
+
+      // 4. 背包界面渲染：显示真实物品名称、非装备不画绿色 ▲、多格尺寸与纯白蓝分解过滤
+      h.equip.weapon = rollItem(0, 'common', 'weapon', 'blade');
+      h.bag = [];
+      const bagAnt = rollJunk('antique');
+      const bagGem = rollJunk('gem');
+      const bagPot = rollConsumable('potion', 3);
+      const bagGs = rollItem(0, 'rare', 'weapon', 'greatsword');
+      const bagBook = rollSkillBook('meteor');
+      const bagCore = rollBossCore();
+      placeItemInBag(h.bag, bagGs, { prepend: false });
+      placeItemInBag(h.bag, bagAnt, { prepend: false });
+      placeItemInBag(h.bag, bagGem, { prepend: false });
+      placeItemInBag(h.bag, bagPot, { prepend: false });
+      placeItemInBag(h.bag, bagBook, { prepend: false });
+      placeItemInBag(h.bag, bagCore, { prepend: false });
+      h.safe = [rollJunk('watch'), null];
+
+      U.invOpen = true; U.invTab = 'gear'; U.invSel = null; U.invMove = null;
+      for (const [w, ht] of [[1280, 720], [667, 375]]) {
+        U.W = w; U.H = ht; U._hits.length = 0;
+        const { ctx, textCalls } = makeMockCtx();
+        drawInventoryModal(ctx);
+
+        const bagHits = U._hits.filter(hit => hit.opts && hit.opts.gridItem !== undefined);
+        const gsHit = bagHits.find(hit => hit.opts.gridItem === bagGs.uid);
+        const gemHit = bagHits.find(hit => hit.opts.gridItem === bagGem.uid);
+        assert.ok(gsHit && gemHit, `${w}x${ht} 应渲染巨剑和晶石命中区`);
+        assert.ok(gsHit.w > gemHit.w && gsHit.h > gemHit.h, `2x3 巨剑(${gsHit.w}x${gsHit.h}) 必须大于 1x1 晶石(${gemHit.w}x${gemHit.h})`);
+
+        const gridBottom = U._bagGrid.gy + BAG_ROWS * (U._bagGrid.cell + U._bagGrid.gap);
+        const tileTexts = textCalls.filter(t => t.x >= U._bagGrid.gx && t.x <= U._bagGrid.gx + BAG_COLS * (U._bagGrid.cell + U._bagGrid.gap) && t.y >= U._bagGrid.gy && t.y <= gridBottom);
+        const tileJoined = tileTexts.map(t => t.str).join('');
+        assert.ok(tileJoined.includes('灰烬古董匣'), '网格中应显示灰烬古董匣真实名称');
+        assert.ok(tileJoined.includes('幽蓝晶石'), '网格中应显示幽蓝晶石真实名称');
+        assert.ok(tileJoined.includes('治疗药水'), '网格中应显示治疗药水真实名称');
+        assert.equal(tileTexts.some(t => t.str === '杂物'), false, '网格中不应再出现泛称「杂物」');
+        const safeJoined = textCalls.filter(t => t.y > gridBottom).map(t => t.str).join('');
+        assert.ok(safeJoined.includes('旧王怀表'), '保险箱中应显示旧王怀表真实名称');
+
+        // 仅巨剑 1 件装备算入升级箭头与可白蓝分解计数（gem 的稀少+potion 魔法都不应导致 bogus ▲ 或误算入白/蓝分解）
+        const upArrowsInGrid = tileTexts.filter(t => t.str === '▲');
+        assert.equal(upArrowsInGrid.length, 1, '只有装备能出现升级箭头 ▲');
+        // bag 里没有任何白/蓝装，一键分解按钮应显示 0 件
+        assert.ok(textCalls.some(t => t.str.includes('一键分解白/蓝 (0件)')), '药水/技能书/晶石不应被误算进一键分解白/蓝计数');
+      }
+
+      // 确认纯非装备物品在网格中完全不产生 ▲ / ▼ 标记
+      h.bag = [bagAnt, bagGem, bagPot, bagBook];
+      U.W = 1280; U.H = 720; U._hits.length = 0; U.invSel = null;
+      const nonGearMock = makeMockCtx();
+      drawInventoryModal(nonGearMock.ctx);
+      const nonGearArrows = nonGearMock.textCalls.filter(t =>
+        (t.str === '▲' || t.str === '▼')
+        && t.x >= U._bagGrid.gx && t.x <= U._bagGrid.gx + BAG_COLS * (U._bagGrid.cell + U._bagGrid.gap)
+        && t.y >= U._bagGrid.gy && t.y <= U._bagGrid.gy + BAG_ROWS * (U._bagGrid.cell + U._bagGrid.gap));
+      assert.equal(nonGearArrows.length, 0, '非装备物品不得显示升级/降级箭头');
+    });
+  } finally {
+    globalThis.document = prevDocument;
+    U.W = prevUi.W; U.H = prevUi.H; U._hits = prevUi.hits;
+    U.invOpen = prevUi.invOpen; U.invTab = prevUi.invTab; U.invSel = prevUi.invSel;
+    U.invMove = prevUi.invMove; U.invConfirm = prevUi.invConfirm; U._bagGrid = prevUi._bagGrid;
+  }
+});
+
+test('V1.3 D10/A1+A2 data scale: 9 部位 + 副武器、71 基底/词缀、45 暗金、6 套装、52 杂物与开放许可声明', () => {
+  assert.equal(GEAR_SLOTS.length, 9);
+  assert.equal(EQUIP_SLOTS.length, 10);
+  assert.deepEqual(GEAR_SLOTS, ['weapon', 'shield', 'armor', 'helm', 'gloves', 'boots', 'belt', 'amulet', 'ring']);
+  assert.deepEqual(EQUIP_SLOTS, [...GEAR_SLOTS, 'weapon2']);
+
+  const baseCount = GEAR_SLOTS.reduce((s, k) => s + (ITEM_BASES[k] ? ITEM_BASES[k].length : 0), 0);
+  assert.equal(baseCount, 71, `ITEM_BASES 总数应为 71，实得 ${baseCount}`);
+  assert.equal(AFFIXES.length, 71);
+  assert.equal(SET_DEFS.length, 6);
+  assert.equal(JUNK.length, 52);
+
+  const uniqueList = Object.values(LEGENDARY_UNIQUES).flat();
+  assert.equal(uniqueList.length, 45);
+  assert.equal(new Set(uniqueList.map(u => u.id)).size, 45, '所有 45 件暗金 ID 必须唯一');
+  const expectedTitles = [
+    '唤雷之锋', '守夜人的誓言', '焚烬者', '撕裂者', '猩红渴血', '月牙影刃',
+    '处刑者', '圣光战锤', '霜嚎破冰', '永冻', '月影长弓', '夜幕之弓', '鹰喙',
+    '雷霆连弩', '破城者', '焚烬者·杖', '风暴权杖·真名', '寒渊', '虚空典籍', '霜语典籍',
+    '不灭壁垒', '余烬圣盾', '刺客斗篷',
+    '永燃之冠', '猎魂之眸', '夜行者兜帽', '亡者面甲',
+    '灰烬君王甲', '风暴织法衣', '猎手皮甲', '荆棘锁甲',
+    '铁壁护手', '疾射手套', '奥术之手',
+    '影步之靴', '稳固战靴', '疾风长靴',
+    '猎人腰带', '巨力腰带', '药师腰带',
+    '守夜人护符', '掠夺者项链', '血坠',
+    '储法秘戒', '灵影之戒',
+  ];
+  const titles = new Set(uniqueList.map(u => u.title));
+  for (const t of expectedTitles) assert.ok(titles.has(t), `应包含暗金: ${t}`);
+
+  // 许可文本完整性
+  const licJoined = JSON.stringify(OPEN_DATA_META) + '\n' + JSON.stringify(OPEN_DATA_LICENSES);
+  assert.ok(licJoined.includes('CC-BY-4.0') || licJoined.includes('CC-BY 4.0'));
+  assert.ok(licJoined.includes('SRD 5.1'));
+  assert.ok(licJoined.includes('ORC License'));
+  assert.ok(licJoined.includes('OGL 1.0a'));
+
+  // 20 次随机掉落验证多样性与绿色套装生成
+  const slotsSeen = new Set();
+  const namesSeen = new Set();
+  for (let i = 0; i < 20; i++) {
+    const it = rollItem(4);
+    slotsSeen.add(it.slot);
+    namesSeen.add(it.baseId);
+  }
+  assert.ok(slotsSeen.size >= 4, `20 次掉落应覆盖多种部位，实得 ${slotsSeen.size}`);
+  assert.ok(namesSeen.size >= 8, `20 次掉落应产生多样化基底，实得 ${namesSeen.size}`);
+  const setPiece = rollItem(4, 'set');
+  assert.equal(setPiece.rarity, 'set');
+  assert.ok(setPiece.setId && SET_DEFS.some(s => s.id === setPiece.setId));
+});
+
+test('V1.3 D10/A1+A2 stat caps, weapon2 isolation & swap spell-charge anti-exploit', () => {
+  withCleanRaidState(() => {
+    const h = makeTestHero(0, 0);
+    // 过载装备测试上限封顶，且 weapon2 不应向英雄白字泄漏属性
+    h.equip.weapon = { ...rollItem(5, 'rare', 'weapon', 'blade'), atkSpd: 0.45, crit: 0.50, armorPen: 0.50, lifesteal: 0.40 };
+    h.equip.ring = { ...rollItem(5, 'rare', 'ring', 'signet_ring'), atkSpd: 0.40, crit: 0.50, cdrBonus: 0.80 };
+    h.equip.armor = { ...rollItem(5, 'rare', 'armor', 'plate'), fireRes: 0.90, shockRes: 0.90, frostRes: 0.90, armorPen: 0.50 };
+    h.equip.gloves = { ...rollItem(5, 'rare', 'gloves', 'war_gauntlets'), rangedAtkSpd: 0.50 };
+    h.equip.weapon2 = { ...rollItem(5, 'legendary', 'weapon', 'greatsword'), dmg: 999, hp: 500, crit: 0.40 };
+    recalcHeroStats(h, true);
+
+    assert.ok(h.stats.atkSpd <= STAT_CAPS.atkSpdGlobal + 1e-6);
+    assert.ok(h.stats.rangedAtkSpd <= STAT_CAPS.atkSpdGlobal + 1e-6);
+    assert.ok(h.stats.fireRes <= STAT_CAPS.resGlobal + 1e-6);
+    assert.ok(h.stats.shockRes <= STAT_CAPS.resGlobal + 1e-6);
+    assert.ok(h.stats.frostRes <= STAT_CAPS.resGlobal + 1e-6);
+    assert.ok(h.stats.armorPen <= STAT_CAPS.armorPenGlobal + 1e-6);
+    assert.ok(h.stats.crit <= STAT_CAPS.critGlobal + 1e-6);
+    assert.ok(h.stats.lifesteal <= STAT_CAPS.lifestealGlobal + 1e-6);
+    assert.ok(h.stats.cdr >= STAT_CAPS.cdrFloor - 1e-6);
+    assert.ok(h.stats.dmg < 400, 'weapon2 高攻击不得叠加到主属性');
+    assert.ok(h.maxHp < 600, 'weapon2 高生命不得叠加到主属性');
+
+    // 主副武器切换与法术记忆次数防刷闭环
+    const h2 = makeTestHero(0, 0);
+    G.hero = h2;
+    const staffA = rollItem(2, 'common', 'weapon', 'emberstaff');
+    const staffB = rollItem(2, 'common', 'weapon', 'frost_staff');
+    h2.equip.weapon = staffA;
+    h2.equip.weapon2 = staffB;
+    recalcHeroStats(h2, true);
+    const initA = h2.skillCharges[0];
+    assert.ok(initA >= 4);
+    assert.ok(castSkillSlot(0, 2, 0));
+    assert.equal(h2.skillCharges[0], initA - 1);
+
+    assert.ok(swapWeaponSlot());
+    assert.equal(h2.equip.weapon, staffB);
+    assert.equal(h2.equip.weapon2, staffA);
+    assert.equal(staffA._charges, initA - 1);
+    assert.equal(h2.skillCharges[0], heroSkillMaxCharges(h2, 'fireball', 1));
+    assert.ok(h2.swapCd > 0);
+    assert.equal(swapWeaponSlot(), false, '切换冷却期内不允许再次切换');
+
+    h2.swapCd = 0;
+    assert.ok(swapWeaponSlot());
+    assert.equal(h2.equip.weapon, staffA);
+    assert.equal(h2.skillCharges[0], initA - 1, '切回旧法杖应延续此前剩余记忆次数');
+
+    // 回营地清除局部充能缓存
+    CAMP.equip = h2.equip;
+    syncHeroFromCamp(h2, true);
+    assert.equal(staffA._charges, undefined);
+  });
+});
+
+test('V1.3 D10/A1+A2 6 sets & key uniques mechanics', () => {
+  withCleanRaidState(() => {
+    const setById = Object.fromEntries(SET_DEFS.map(s => [s.id, s]));
+    const mkSetPiece = (id, slot) => {
+      const it = rollItem(2, 'common', slot);
+      it.rarity = 'set';
+      it.setId = id;
+      it.setName = setById[id].name;
+      return it;
+    };
+
+    // 1. 灰烬征服者 4 件：重击 +25% 伤害，蓄力命中回 20 耐力
+    const hConq = makeTestHero(0, 0);
+    G.hero = hConq;
+    hConq.stamina = 30;
+    for (const sl of ['helm', 'armor', 'gloves', 'boots']) hConq.equip[sl] = mkSetPiece('ashen_conqueror', sl);
+    recalcHeroStats(hConq, false);
+    assert.ok(hConq.stats.heavyDmg >= 0.249);
+    assert.ok(hConq.stats.powers.has('set_conq_4'));
+    G.mons = [makeDummyMon({ x: 0, z: 1.5, hp: 500, maxHp: 500 })];
+    performHeroMeleeHit(175, 1.2, 1.0, 1.0, { charged: true });
+    assert.equal(hConq.stamina, 54, '蓄力命中应回复 4 + 20 = 24 耐力');
+
+    // 2. 暗影猎手 4 件：潜行移速 +15%、背刺 +50%
+    const hShad = makeTestHero(0, 0);
+    for (const sl of ['helm', 'armor', 'gloves', 'boots']) hShad.equip[sl] = mkSetPiece('shadow_hunter', sl);
+    recalcHeroStats(hShad, false);
+    assert.ok(hShad.stats.stealthSpdMul >= 0.149);
+    assert.ok(hShad.stats.backstabDmg >= 0.499);
+
+    // 3. 风暴之怒 & 4. 永燃之焰
+    const hElem = makeTestHero(0, 0);
+    G.hero = hElem;
+    for (const sl of ['helm', 'armor']) hElem.equip[sl] = mkSetPiece('storm_fury', sl);
+    for (const sl of ['gloves', 'boots']) hElem.equip[sl] = mkSetPiece('everburn_flame', sl);
+    recalcHeroStats(hElem, false);
+    assert.ok(hElem.stats.shockDmg >= 0.199 && hElem.stats.fireDmg >= 0.199);
+    for (const sl of ['helm', 'armor', 'gloves', 'boots']) hElem.equip[sl] = mkSetPiece('everburn_flame', sl);
+    recalcHeroStats(hElem, false);
+    const brandMon = makeDummyMon({ x: 0, z: 2.0, hp: 500, maxHp: 500 });
+    hitArpgMonster(brandMon, 20, 'fire', 0, 1);
+    assert.equal(brandMon.fireBrand, 1);
+
+    // 5. 铁壁守卫 4 件：护甲 +15%、正面格挡后免费推撞
+    const hGuard = makeTestHero(0, 0);
+    G.hero = hGuard;
+    for (const sl of ['helm', 'armor', 'gloves', 'boots']) hGuard.equip[sl] = mkSetPiece('ironwall_guard', sl);
+    hGuard.equip.weapon = rollItem(2, 'common', 'weapon', 'shortbow');
+    recalcHeroStats(hGuard, true);
+    assert.ok(hGuard.stats.powers.has('set_guard_4'));
+    hitHero(20, 0, -1); // 英雄朝向 +Z，来自 -Z 即正面受击
+    assert.equal(hGuard.buffs.freeShove, true);
+    const stamBefore = hGuard.stamina;
+    assert.ok(triggerShove(hGuard, makeDummyMon({ x: 0, z: 1.5 })));
+    assert.equal(hGuard.stamina, stamBefore, '免费推撞不消耗耐力');
+
+    // 6. 鹰眼游侠 4 件：仅远程缩短蓄力时间 -35%，近战不继承
+    const hHawk = makeTestHero(0, 0);
+    for (const sl of ['helm', 'armor', 'gloves', 'boots']) hHawk.equip[sl] = mkSetPiece('hawkeye_ranger', sl);
+    recalcHeroStats(hHawk, true);
+    assert.equal(getHeroChargeFullT(hHawk), CHARGE_FULL_T, '近战武器不应吃鹰眼4件蓄力加速');
+    hHawk.equip.weapon = rollItem(2, 'common', 'weapon', 'shortbow');
+    recalcHeroStats(hHawk, true);
+    assert.ok(getHeroChargeFullT(hHawk) < CHARGE_FULL_T - 0.1, '持弓时应激活鹰眼4件蓄力加速');
+
+    // 暗金代表机制：刺客斗篷禁盾、夜行者夜视 +4m、血坠低血减伤、破城者无视前盾、雷霆连弩快射
+    const hUniq = makeTestHero(0, 0);
+    G.hero = hUniq;
+    hUniq.equip.shield = { ...rollItem(4, 'common', 'shield', 'shieldH'), rarity: 'legendary', legendaryPower: 'shove_stun', noShield: true, stats: {} };
+    hUniq.equip.helm = { ...rollItem(4, 'common', 'helm', 'hood'), rarity: 'legendary', legendaryPower: 'nightwalker', darkVision: 4.0 };
+    hUniq.equip.amulet = { ...rollItem(4, 'common', 'amulet', 'bone_pendant'), rarity: 'legendary', legendaryPower: 'lowhp_dr' };
+    recalcHeroStats(hUniq, true);
+    assert.equal(hUniq.stats.block, 0, '刺客斗篷启用后格挡率必须清零');
+    assert.equal(hUniq.shield, null, '刺客斗篷启用后副手盾牌渲染应隐藏');
+
+    const cloakDummy = makeDummyMon({ x: 0, z: 1.5, hp: 500, maxHp: 500 });
+    assert.ok(triggerShove(hUniq, cloakDummy));
+    assert.ok(cloakDummy.stunT >= 0.99, '刺客斗篷推撞应击晕敌人 1 秒');
+
+    hUniq.invuln = 0;
+    hUniq.hp = hUniq.maxHp;
+    hitHero(40, 0, -1);
+    const dmgFullHp = hUniq.maxHp - hUniq.hp;
+    hUniq.invuln = 0;
+    const lowStart = Math.round(hUniq.maxHp * 0.25);
+    hUniq.hp = lowStart;
+    hitHero(40, 0, -1);
+    const dmgLowHp = lowStart - hUniq.hp;
+    assert.ok(dmgLowHp < dmgFullHp, `血坠低血减伤应生效 (${dmgLowHp} < ${dmgFullHp})`);
+
+    const darkB = buildBoard(42, 0, {}, 'raid_fixed', { mapId: 'ashen_edge', tutorial: false });
+    const darkHero = { ...hUniq, x: 0, z: -56, torch: false, torchT: 0 };
+    assert.equal(computeHeroVisionR(darkHero, darkB), 10.0, '夜行者兜帽在深区黑夜应达到 6+4=10m 视野');
+
+    // 破城者无视驻守者正面举盾
+    hUniq.equip.weapon = { ...rollItem(5, 'common', 'weapon', 'heavy_xbow'), rarity: 'legendary', legendaryPower: 'pierce_shield', pierce: 99 };
+    recalcHeroStats(hUniq, true);
+    addConsumableToBag(hUniq, 'arrow', 10);
+    hUniq.stillT = 1.0;
+    G.mons = [makeDummyMon({ x: 0, z: 3.0, yaw: Math.PI, role: 'guardian', hp: 500, maxHp: 500 })];
+    assert.ok(triggerHeroAttack(0, 5, false, { charged: true }));
+    const arrow = G.proj.find(p => p.kind === 'arrow');
+    assert.equal(arrow.ignoreFrontShield, true);
+    for (let s = 0; s < 4; s++) updateAndDrawProjectiles(0.03);
+    assert.ok(G.mons[0].hp < 500 && arrow.pierceLeft === 98, '破城者命中后仍保留穿透飞行');
+
+    // 雷霆连弩装填间隔 -40%
+    hUniq.atk = -1;
+    hUniq.equip.weapon = { ...rollItem(5, 'common', 'weapon', 'heavy_xbow'), rarity: 'legendary', legendaryPower: 'rapid_xbow' };
+    recalcHeroStats(hUniq, true);
+    assert.ok(triggerHeroAttack(0, 5));
+    assert.ok(Math.abs(hUniq.atkDur - 0.75 * 0.60) < 0.02);
+  });
+});
+
+test('V1.3 D10/A1+A2 camp quick-prep: sellAllJunkInStash, restoreLastLoadout & 10-slot/license UI', () => {
+  const prevDocument = globalThis.document;
+  const prevUi = { W: U.W, H: U.H, hits: U._hits.slice(), invOpen: U.invOpen, forgeOpen: U.forgeOpen, campTab: U.campTab, campSel: U.campSel, campFilter: U.campFilter };
+  const makeMockCtx = () => {
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, fillRect() {}, strokeRect() {}, drawImage() {},
+      moveTo() {}, lineTo() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {}, arc() {},
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, textCalls };
+  };
+  globalThis.document = { createElement() { const m = makeMockCtx(); return { width: 0, height: 0, getContext() { return m.ctx; } }; } };
+
+  try {
+    withCleanRaidState(() => {
+      G.scene = 'camp';
+      G.phase = 'play';
+      Object.assign(CAMP, newCampState());
+      ensureStarterKit();
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      CAMP.equip.gloves = rollItem(2, 'magic', 'gloves');
+      CAMP.equip.ring = rollItem(2, 'rare', 'ring');
+      CAMP.equip.weapon2 = rollItem(2, 'common', 'weapon', 'shortbow');
+      syncHeroFromCamp(h, true);
+
+      // sellAllJunkInStash 仅卖普通杂物，绝对保留钥匙与首领核心
+      const key = rollJunk(RIFT_KEY.id, 0);
+      const core = rollBossCore();
+      const ruby = rollJunk('ruby', 2);
+      const goblet = rollJunk('silver_goblet', 2);
+      CAMP.stash.push(key, core, ruby, goblet);
+      const beforeGold = CAMP.gold;
+      const sold = sellAllJunkInStash();
+      assert.equal(sold.count, 2);
+      assert.equal(sold.gold, salvageValue(ruby) + salvageValue(goblet));
+      assert.equal(CAMP.gold, beforeGold + sold.gold);
+      assert.ok(CAMP.stash.includes(key) && CAMP.stash.includes(core), '一键卖杂物不得卖掉裂隙钥匙或首领核心');
+
+      // departRaid 记录 lastLoadout；脱光后 restoreLastLoadout 复原并报告缺失件
+      const savedRing = CAMP.equip.ring;
+      departRaid();
+      G.scene = 'camp';
+      G.phase = 'play';
+      G.hero = h;
+      syncHeroFromCamp(h, true);
+      const savedGloves = CAMP.equip.gloves;
+      const savedW2 = CAMP.equip.weapon2;
+      CAMP.stash.push(savedGloves, savedW2);
+      CAMP.equip.gloves = null;
+      CAMP.equip.weapon2 = null;
+      CAMP.equip.ring = null; // 故意不放回仓库，模拟损毁/卖出
+      const res = restoreLastLoadout();
+      assert.equal(res.restored, 2);
+      assert.equal(res.missing.length, 1);
+      assert.equal(res.missing[0].name, savedRing.name);
+      assert.equal(CAMP.equip.gloves, savedGloves);
+      assert.equal(CAMP.equip.weapon2, savedW2);
+
+      // 10 槽 UI 渲染验证（1280×720 与 667×375）：背包、铁砧、营地仓库与许可页
+      for (const [w, ht] of [[1280, 720], [667, 375]]) {
+        U.W = w; U.H = ht;
+        U.invOpen = true; U.forgeOpen = false; U.campTab = null; U._hits.length = 0;
+        const invMock = makeMockCtx();
+        drawInventoryModal(invMock.ctx);
+        const eqText = invMock.textCalls.map(t => t.str).join('');
+        assert.ok(eqText.includes('戒指') && eqText.includes('副武器') && eqText.includes('手套'), `${w}x${ht} 背包应渲染全部 10 个装备槽位`);
+
+        U.invOpen = false; U.forgeOpen = true; U._hits.length = 0;
+        const forgeMock = makeMockCtx();
+        drawForgeModal(forgeMock.ctx);
+        const forgeText = forgeMock.textCalls.map(t => t.str).join('');
+        assert.ok(forgeText.includes('10部位') && forgeText.includes('副武器') && forgeText.includes('戒指'), `${w}x${ht} 铁砧应支持全部 10 部位强化`);
+
+        U.forgeOpen = false; U.campTab = 'stash'; U._hits.length = 0;
+        const campMock = makeMockCtx();
+        drawCampPanel(campMock.ctx);
+        const campText = campMock.textCalls.map(t => t.str).join('');
+        assert.ok(campText.includes('一键复原') && campText.includes('卖杂物') && campText.includes('许可'), `${w}x${ht} 仓库应渲染一键复原/卖杂物/许可页签`);
+
+        U.campTab = 'license'; U._hits.length = 0;
+        const licMock = makeMockCtx();
+        drawCampPanel(licMock.ctx);
+        const licText = licMock.textCalls.map(t => t.str).join('');
+        assert.ok(licText.includes('SRD 5.1') && licText.includes('CC-BY') && licText.includes('ORC'), `${w}x${ht} 许可页应展示 CC-BY / SRD / ORC 归属信息`);
+      }
+    });
+  } finally {
+    globalThis.document = prevDocument;
+    U.W = prevUi.W; U.H = prevUi.H; U._hits = prevUi.hits;
+    U.invOpen = prevUi.invOpen; U.forgeOpen = prevUi.forgeOpen;
+    U.campTab = prevUi.campTab; U.campSel = prevUi.campSel; U.campFilter = prevUi.campFilter;
   }
 });

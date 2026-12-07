@@ -142,6 +142,62 @@ export function drawSocketFrame(ctx, x, y, s, opts) {
   ctx.restore();
 }
 
+export function drawRectSocket(ctx, x, y, w, h, opts) {
+  const o = opts || {};
+  const rx = Math.round(x), ry = Math.round(y), rw = Math.round(w), rh = Math.round(h);
+  ctx.save();
+  ctx.fillStyle = o.bg || '#110e15';
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(rx + 2, ry + 2, Math.max(0, rw - 4), 2);
+  ctx.fillRect(rx + 2, ry + 2, 2, Math.max(0, rh - 4));
+
+  ctx.strokeStyle = o.border || (o.active ? '#e5b85c' : '#5e4726');
+  ctx.lineWidth = o.active ? 2 : 1.5;
+  ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+
+  ctx.fillStyle = o.active ? '#f6d687' : '#8c6934';
+  ctx.fillRect(rx, ry, 3, 3);
+  ctx.fillRect(rx + rw - 3, ry, 3, 3);
+  ctx.fillRect(rx, ry + rh - 3, 3, 3);
+  ctx.fillRect(rx + rw - 3, ry + rh - 3, 3, 3);
+  ctx.restore();
+}
+
+export function drawFittedLines(ctx, str, cx, cy, maxW, maxLines, fontSize, color, weight = '700', lineH = fontSize + 2) {
+  const s = String(str == null ? '' : str);
+  if (!s) return;
+  ctx.save();
+  ctx.font = weight + ' ' + fontSize + 'px ' + FONT_ZH;
+  const lines = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const test = cur + ch;
+    if (ctx.measureText(test).width > maxW && cur.length > 0) {
+      if (lines.length + 1 >= maxLines) {
+        let trimmed = cur;
+        while (trimmed.length > 1 && ctx.measureText(trimmed + '…').width > maxW) {
+          trimmed = trimmed.slice(0, -1);
+        }
+        lines.push(trimmed + '…');
+        cur = '';
+        break;
+      }
+      lines.push(cur);
+      cur = ch;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur) lines.push(cur);
+  const startY = cy - ((lines.length - 1) * lineH) * 0.5;
+  for (let i = 0; i < lines.length; i++) {
+    textC(ctx, lines[i], cx, startY + i * lineH, fontSize, color, 'center', weight);
+  }
+  ctx.restore();
+}
+
 export function drawRoundSocket(ctx, cx, cy, r, opts) {
   const o = opts || {};
   ctx.save();

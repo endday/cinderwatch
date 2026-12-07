@@ -23,6 +23,17 @@ export const RAID_MAPS = {
     arenaCenter: [-52, -76],
     arenaLightR: 15,
 
+    // 深区边界石墙（仅留三条路口的城门出入口）
+    deepBorder: {
+      z: -46,
+      halfThick: 2.0,
+      gates: [
+        { x: -63.4, halfW: 5.2, name: '深区西门' },
+        { x: 0.0,   halfW: 5.2, name: '深区中门' },
+        { x: 63.4,  halfW: 5.2, name: '深区东门' },
+      ],
+    },
+
     // 9 个固定地标（使用现有 POI_BUILDERS）
     pois: [
       { type: 'keep',       x: 0,   z: 92,  zone: 'green'  }, // 南侧中央：北境堡垒（回响之门）
@@ -67,12 +78,12 @@ export const RAID_MAPS = {
       { x: 0,   z: 36,  name: '中道钥匙裂隙' },
     ],
 
-    // 4 选 1~2 警报保险箱（至少 1 个在深区）
+    // 4 选 1~2 警报保险箱（至少 1 个在深区，全部紧邻首领/精英守卫）
     safeCandidates: [
-      { x: 0,   z: -68, zone: 'red',    name: '教堂保险箱' },
-      { x: -36, z: -76, zone: 'red',    name: '竞技场外圈保险箱' },
-      { x: -74, z: -12, zone: 'yellow', name: '陵墓深处保险箱' },
-      { x: 8,   z: -4,  zone: 'yellow', name: '洞窟暗室保险箱' },
+      { x: 0,   z: -69, zone: 'red',    name: '教堂保险箱' },
+      { x: -45, z: -76, zone: 'red',    name: '竞技场保险箱' },
+      { x: -76, z: -8,  zone: 'yellow', name: '陵墓深处保险箱' },
+      { x: 75,  z: -4,  zone: 'yellow', name: '高塔宝库保险箱' },
     ],
 
     // 自然掩体结构（围出巷道和拐角，挡视线与弹道）：kind = 'forest' | 'rocks' | 'boulder'
@@ -137,9 +148,9 @@ export const RAID_MAPS = {
       { role: 'guardian', types: ['necro'],  x: 84,  z: -12, yaw: 0.0 },
       { role: 'guardian', types: ['knight'], x: -8,  z: 14,  yaw: 0.2 },
       { role: 'guardian', types: ['wraith'], x: 8,   z: 2,   yaw: -0.2 },
-      { role: 'guardian', types: ['knight'], x: -58, z: -46, yaw: 0.1 },
-      { role: 'guardian', types: ['knight'], x: 58,  z: -46, yaw: -0.1 },
-      { role: 'guardian', types: ['wraith'], x: -6,  z: -50, yaw: 0.0 },
+      { role: 'guardian', types: ['knight'], x: -63, z: -50, yaw: 0.0 },
+      { role: 'guardian', types: ['knight'], x: 63,  z: -50, yaw: 0.0 },
+      { role: 'guardian', types: ['wraith'], x: 0,   z: -51, yaw: 0.0 },
       { role: 'guardian', types: ['necro'],  x: 10,  z: -72, yaw: -0.3 },
       { role: 'guardian', types: ['knight'], x: -12, z: -74, yaw: 0.3 },
       { role: 'guardian', types: ['wraith'], x: 46,  z: -68, yaw: -0.5 },

@@ -417,13 +417,19 @@ export function genRaidLayout(mapDef, seed, opts = {}) {
 
   const covers = (mapDef.covers || []).map(c => ({ ...c }));
 
+  const deepBorder = mapDef.deepBorder ? {
+    z: mapDef.deepBorder.z,
+    halfThick: mapDef.deepBorder.halfThick || 2.0,
+    gates: (mapDef.deepBorder.gates || []).map(g => ({ ...g })),
+  } : null;
+
   return {
     seed, index: mapDef.biomeIndex || 0, kind: 'raid_fixed',
     mapId: mapDef.id, mapDef,
     pois, keep, arena, cave, gate, kx: keep.x,
     roads,
     stream: [[-120, 120]], bridges: [], ponds: [], mirrored: false,
-    covers, drop, activeKeyExits, activeSafes,
+    covers, deepBorder, drop, activeKeyExits, activeSafes,
     tutorial: !!opts.tutorial,
   };
 }

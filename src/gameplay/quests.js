@@ -4,7 +4,7 @@ import { QUESTS, getQuest } from '../data/quests.js';
 import { SKILLS } from '../data/skills.js';
 import { RIFT_KEY } from '../data/camp.js';
 import { G, CAMP } from './state.js';
-import { rollItem, rollJunk, rollConsumable } from './inventory.js';
+import { isGearSlot, rollItem, rollJunk, rollConsumable } from './inventory.js';
 
 export function currentQuest() {
   if (CAMP.questDone) return null;
@@ -22,7 +22,7 @@ export function questLiveProgress(q, log, hero) {
   if (q.stat === 'visitedRed') return L.visitedRed || 0;
   if (q.stat === 'keyExit') return L.keyExit || 0;
   if (q.stat === 'rareGear') {
-    return bagAndSafe.filter(it => (it.slot === 'weapon' || it.slot === 'shield' || it.slot === 'armor' || it.slot === 'helm') && (it.rarity === 'rare' || it.rarity === 'legendary')).length;
+    return bagAndSafe.filter(it => isGearSlot(it.slot) && (it.rarity === 'rare' || it.rarity === 'set' || it.rarity === 'legendary')).length;
   }
   if (q.stat === 'bossCore') {
     return bagAndSafe.filter(it => it.slot === 'quest' && it.questId === 'bossCore').length;

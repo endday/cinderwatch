@@ -1,8 +1,9 @@
 import { PI, TAU, HPI, clamp } from '../core/util.js';
 import { calcSkillCooldown } from '../core/formulas.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
-import { SKILLS, skillMaxCharges } from '../data/skills.js';
+import { SKILLS } from '../data/skills.js';
 import { G } from '../gameplay/state.js';
+import { BAG_CAP, bagUsedCells, heroSkillMaxCharges, swapWeaponSlot } from '../gameplay/inventory.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { CHARGE_ENTER_T, CHARGE_BURST_DUR, getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
 import { currentExtractTime } from '../gameplay/raid.js';
@@ -219,10 +220,12 @@ export function drawMobileConsole(ctx) {
   addHit(sx0, sockY, uSock, uSock, () => { triggerBtnFlash('pot'); useHealthPotion(); }, null, { flashId: 'pot', pad: 4 });
 
   const sx1 = startX + (uSock + uGap);
-  const bagNew = h.bag && h.bag.length > 0;
+  const inCampBag = G.scene === 'camp';
+  const bagUsed = inCampBag ? (h.bag ? h.bag.length : 0) : bagUsedCells(h.bag);
+  const bagNew = bagUsed > 0;
   drawSocketFrame(ctx, sx1, sockY, uSock, { active: U.invOpen || (U._btnFlash.bag || 0) > 0 });
   drawPxIcon(ctx, 'bag', sx1 + uSock * 0.5, sockY + uSock * 0.5, 1.85);
-  if (bagNew) pxText(ctx, String(h.bag.length), sx1 + uSock - 3, sockY + 2, 0.85, '#f2cf78', 'right');
+  if (bagNew) pxText(ctx, String(bagUsed), sx1 + uSock - 3, sockY + 2, 0.85, (!inCampBag && bagUsed >= BAG_CAP) ? '#ff8a7a' : '#f2cf78', 'right');
   addHit(sx1, sockY, uSock, uSock, () => {
     triggerBtnFlash('bag');
     // 营地里背包就是仓库，打开带卖出和投保的仓库面板
@@ -379,7 +382,7 @@ export function drawMobileConsole(ctx) {
       const cd = (h.skillCds && h.skillCds[slotIdx]) || 0;
       const isSpell = !!(sk && sk.type === 'spell');
       const charges = isSpell ? ((h.skillCharges && h.skillCharges[slotIdx]) || 0) : 0;
-      const maxCh = isSpell ? skillMaxCharges(sk.id, sl.rank || 1) : 0;
+      const maxCh = isSpell ? heroSkillMaxCharges(h, sk.id, sl.rank || 1) : 0;
       const noMana = !!(sk && (isSpell ? charges <= 0 : ((sk.stamina || 0) > 0 && h.stamina < sk.stamina)));
       const maxCd = sk ? calcSkillCooldown(sk, sl.rank || 1, (h.stats && h.stats.cdr) || 1) : 1;
       const cdFrac = (sk && cd > 0) ? clamp(cd / maxCd, 0, 1) : 0;
@@ -503,17 +506,21 @@ export function drawMobileConsole(ctx) {
     }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
   }
 
-  // V1.3 手机端保留潜行切换按钮 + 火把按钮 + 自动近战开关
-  const autoW = compact ? 56 : 64;
-  const autoH = compact ? 21 : 23;
-  const autoX = atkCX - autoW * 0.5;
+  // V1.3 手机端保留潜行切换 + 火把 + 自动近战 + 副武器快捷切换（右Aligned 绝不遮挡血/耐力球）
+  const autoW = compact ? 46 : 56;
+  const stW = compact ? 46 : 56;
+  const tcW = compact ? 42 : 48;
+  const swW = compact ? 42 : 48;
+  const rowGap = compact ? 4 : 6;
+  const autoH = compact ? 20 : 22;
   const autoY = atkCY + atkR + (compact ? 8 : 9);
+  const autoX = U.W - padR - 6 - autoW;
   drawGothicPanel(ctx, autoX, autoY, autoW, autoH, {
     border: U.autoAtk ? '#e0b052' : '#4a3a26',
     glow: U.autoAtk,
     noRivets: true,
   });
-  textC(ctx, U.autoAtk ? '自动:开' : '自动:关', atkCX, autoY + autoH * 0.5, compact ? 9.5 : 10.5, U.autoAtk ? '#ffe08a' : '#8f826c', 'center', '700');
+  textC(ctx, U.autoAtk ? '自动' : '手动', autoX + autoW * 0.5, autoY + autoH * 0.5, compact ? 9 : 10, U.autoAtk ? '#ffe08a' : '#8f826c', 'center', '700');
   addHit(autoX, autoY, autoW, autoH, () => {
     triggerBtnFlash('auto');
     U.autoAtk = !U.autoAtk;
@@ -522,27 +529,35 @@ export function drawMobileConsole(ctx) {
   }, null, { flashId: 'auto', pad: 4 });
 
   // 潜行切换按钮（紧邻自动按钮左侧）
-  const stW = compact ? 56 : 64;
-  const stX = autoX - stW - 6;
+  const stX = autoX - stW - rowGap;
   drawGothicPanel(ctx, stX, autoY, stW, autoH, {
     border: U.stealthToggle ? '#7de0c8' : '#4a3a26',
     glow: U.stealthToggle,
     noRivets: true,
   });
-  textC(ctx, U.stealthToggle ? '潜行:开' : '潜行:关', stX + stW * 0.5, autoY + autoH * 0.5, compact ? 9.5 : 10.5, U.stealthToggle ? '#8ff2dc' : '#8f826c', 'center', '700');
+  textC(ctx, U.stealthToggle ? '潜行:开' : '潜行', stX + stW * 0.5, autoY + autoH * 0.5, compact ? 9 : 10, U.stealthToggle ? '#8ff2dc' : '#8f826c', 'center', '700');
   addHit(stX, autoY, stW, autoH, () => {
     U.stealthToggle = !U.stealthToggle;
     banner(U.stealthToggle ? '进入潜行（视觉减半/无声）' : '退出潜行', 1.1, false);
   }, null, { pad: 4 });
 
   // 火把按钮（潜行按钮左侧）
-  const tcW = compact ? 48 : 54;
-  const tcX = stX - tcW - 6;
+  const tcX = stX - tcW - rowGap;
   drawGothicPanel(ctx, tcX, autoY, tcW, autoH, {
     border: (h.torchT || 0) > 0 ? '#ffb860' : '#4a3a26',
     glow: (h.torchT || 0) > 0,
     noRivets: true,
   });
-  textC(ctx, (h.torchT || 0) > 0 ? ('火 ' + Math.ceil(h.torchT) + 's') : '火把', tcX + tcW * 0.5, autoY + autoH * 0.5, compact ? 9.5 : 10.5, '#ffb860', 'center', '700');
+  textC(ctx, (h.torchT || 0) > 0 ? ('火' + Math.ceil(h.torchT) + 's') : '火把', tcX + tcW * 0.5, autoY + autoH * 0.5, compact ? 9 : 10, '#ffb860', 'center', '700');
   addHit(tcX, autoY, tcW, autoH, () => { useTorch(); }, null, { pad: 4 });
+
+  // 切副武器按钮（火把按钮左侧）
+  const swX = tcX - swW - rowGap;
+  const hasAlt = !!(h.equip && h.equip.weapon2);
+  drawGothicPanel(ctx, swX, autoY, swW, autoH, {
+    border: hasAlt ? '#a6c8ff' : '#3a2d20',
+    noRivets: true,
+  });
+  textC(ctx, '切武', swX + swW * 0.5, autoY + autoH * 0.5, compact ? 9 : 10, hasAlt ? '#b8d8ff' : '#6e6050', 'center', '700');
+  addHit(swX, autoY, swW, autoH, () => { swapWeaponSlot(); }, null, { pad: 4, flashId: 'swap' });
 }

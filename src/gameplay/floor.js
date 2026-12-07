@@ -234,12 +234,12 @@ export function populateFloor(B, keepHeroProgress) {
   placeHeroAt(B, hx, hz, keepHeroProgress);
 
   if (B.kind === 'raid_fixed' && B.mapDef) {
-    // V1.3：固定地图按布防表放置全部 41 只怪（引导局仅放 2 组拾荒者），不放随机圣坛和野外铁砧
+    // V1.3：固定地图按布防表放置全部 41 只怪（引导局同样保留全图守卫、精英与首领，仅清空落点附近并在前方补 1 组轻量怪），不放随机圣坛和野外铁砧
     const allSpawns = B.mapDef.spawns || [];
     const spawnList = (B.lay && B.lay.tutorial)
       ? [
-          { role: 'scavenger', types: ['rat', 'rat'], x: -24, z: 86 },
-          { role: 'scavenger', types: ['rat', 'ghoul'], x: -12, z: 90 },
+          { role: 'scavenger', types: ['rat', 'rat'], x: -20, z: 88 },
+          ...allSpawns.filter(sp => Math.hypot(sp.x - hx, sp.z - hz) >= 15),
         ]
       : allSpawns;
 
