@@ -1,69 +1,104 @@
-# Cinderwatch: Ashen Rift (灰烬裂隙)
+# 深渊突围
 
-Self-contained WebGL2 dark-fantasy isometric Action-RPG built with layered ES Modules (`src/`) and bundled with `Vite` into a single dependency-free `index.html`. It plays as a dungeon extraction raid: go in with what you carry, loot, and walk it out alive or lose it.
+一款运行在浏览器中的**暗黑奇幻俯视角 3D 搜打撤（Extraction ARPG）**游戏。基于 WebGL2 与 Three.js，采用分层 ES 模块（`src/`）开发，并通过 Vite 打包为单个零外部依赖的 `index.html`，支持桌面键鼠与手机触屏直接游玩。
 
-**Design roadmap:** the planned rework of the gameplay loop is written up in [`docs/extraction-loop-design.md`](docs/extraction-loop-design.md) (Chinese): fixed maps with a dark deep zone, enemy perception, stamina-based melee, bows and spells with limited charges, loot, equipment, skills and four delivery phases. The game as it is today does not match it yet.
+> 带着你的装备踏入裂隙：在外围搜集补给，决定是否摸黑潜入深区搏取暗金装备与首领核心，在裂隙崩塌前活着撤离——搜到的一切，只有带回基地才算真正属于你。
+
+完整玩法设计与后续分期规划见 [`docs/extraction-loop-design.md`](docs/extraction-loop-design.md)。
 
 ---
 
-## Play / Build
+## 快速开始与构建
 
-- **Play directly**: open `index.html` in any WebGL2-capable desktop or mobile browser.
-- **Develop**: `npm run dev` starts the Vite dev server and prints a local URL; it reloads the page whenever a file under `src/` changes. Needs Node 20.19+ or 22.12+.
-- **Build bundle** (after `npm install`):
+- **直接游玩**：用任意支持 WebGL2 的桌面或手机浏览器打开根目录的 `index.html` 即可开始。
+- **本地开发**（需要 Node 20.19+ 或 22.12+）：
   ```bash
-  npm run build             # bundles src/app/main.js -> dist/index.html, then copies it to index.html
-  npm run build -- --minify # same, minified
-  npm run build:check       # builds and checks dist/index.html only, leaves index.html alone
-  npm run preview           # serves the built dist/ folder
-  npm test                  # runs native node:test suite (tests/unit.test.mjs)
+  npm install
+  npm run dev               # 启动 Vite 开发服务器，修改 src/ 自动热刷新
   ```
-- **Python wrapper**: `python3 tools/build.py [--check] [--minify]` delegates to `tools/build.mjs`.
-
-## The loop: raid, extract or lose it
-
-Every descent is a raid. What you find is yours only if you walk it out.
-
-- **Base.** You start inside a walled base: its own small map, with no monsters. Walk up to a building and press `E`: the stash (carry, sell, insure), the anvil (gamble, enhance), the bounty board and the upgrade altar. The departure gate is the keep gatehouse at the north end; at the gate you pick the starting floor and leave. The same panels also open from the keyboard (`B` stash, `U` upgrades, `J` bounties, `G` departure). Level and skills are permanent.
-- **Loot.** Monsters drop gear and salvage. Supply crates, bone urns, burial caskets and reliquaries open with `E`; the valuable ones sit by the arena and the cathedral. Elites and bosses can drop a rift key.
-- **Pressure.** Each floor has an 8-minute limit. Monsters grow stronger every 30 seconds, and when the clock runs out the rift collapses and drains your health.
-- **Extract.** The gate rift is open from the start: stand still for 4 seconds to leave with your bag, your secure container and whatever you are wearing. Two wilderness rifts need a rift key. Killing the floor boss opens a rift where it fell and unlocks going one floor deeper.
-- **Lose it.** Dying drops everything you carried in and found during that run. Only the secure container comes home (2 slots, more with upgrades).
-- **Bounties.** The board in camp (`J`) holds three contracts: kill N monsters in one raid, open N containers, bring back N salvage, reach floor N, and so on. Progress only counts when you extract alive. A finished contract pays out on the result screen and is replaced.
-- **Insurance.** In the stash panel you can insure a worn item for a small fee. If you die with it, it is returned to the stash. The cover lasts one raid, whether you extract or die.
-
-In a raid, open the bag with `B` or `I` and put your most valuable finds into the secure container before you push on. Worn items count too: right-click a worn item to **unequip** it to the bag or to put it **straight into the secure container** (you have to take it back out to wear it again).
-
-Right-click any item in the bag panel or the base stash panel for what you can do with it: in a raid, equip, move to the secure container or salvage; in the base, move between stash and loadout, or insure. An entry that cannot be used is greyed out with the reason next to it. On a phone the same actions are buttons under the item details.
-
-The world map (`N`) marks rifts and extraction points once you have been near them, and reliquaries that are still unopened on explored ground. Monsters only show on the map while they are in your sight; the floor boss always does.
-
-On a phone, walk up to a building and tap the prompt that appears; the console's bag button opens the stash while in the base. At the departure gate, tap the prompt, tap the floor button to change the starting floor, then tap the departure button.
-
-### Controls
-
-- **Desktop**:
-  - `WASD` / Arrow keys or Left-Click drag to move; click/hold Left-Click to strike (`Shift` + Left-Click to attack in place).
-  - Right-Click: on an item in the bag or stash panel, opens its action menu; elsewhere it casts the first skill.
-  - `1` `2` `3`: cast learned active skills; `Space`: dodge roll; `Q`: drink healing potion; `E`: interact (buildings and the departure gate in the base; shrines, loot, containers and rifts in a raid).
-  - `B` / `I`: Inventory & Skill loadout (in the base it opens the stash); `N`: World Map; `Esc` / `P`: Pause; `R`: return to the base after a raid ends.
-- **Mobile / Touch**: virtual left thumbstick + right action cluster (Attack, Dodge, Potion, Interact, Skills, Auto-attack toggle, Bag & Map).
-- **URL Hash Flags** (`index.html#key=val&...`): `seed=<n>`, `floor=<n>`, `biome=<n>`, `q=<0.4..2>`, `lite=1`, `nodof=1`, `noopt=1`, `rotate=0|1|-1`. Debug: `camp=0` starts straight in a raid, `raid=<s>` fast-forwards the floor timer, `gold=<n>`, `reset=1` wipes the camp save.
+- **打包与测试**：
+  ```bash
+  npm run build             # 打包 src/app/main.js -> dist/index.html，并同步到根目录 index.html
+  npm run build -- --minify # 压缩打包
+  npm run build:check       # 仅校验 dist/index.html，不覆盖根目录 index.html
+  npm run preview           # 预览 dist/ 产物
+  npm test                  # 运行原生 node:test 单元测试与构建校验
+  ```
+- **Python 构建包装**：`python3 tools/build.py [--check] [--minify]`（底层调用 `tools/build.mjs`）。
 
 ---
 
-## Module Architecture (`src/`)
+## 核心玩法：搜、打、撤
 
-Strict downward-only dependency graph (`core -> data -> render/audio/world -> gameplay -> ui -> app`):
+### 1. 灰烬营地（局外基地）
+每局开始前你身处无怪物的营地安全区，走近建筑按 `E`（或使用快捷键）进行战备整理：
+- **仓库（`B` / `I`）**：调配带入装备、出售战利品、为身上装备**投保**（单局有效，阵亡后赔回仓库）、学习并配置主动技能。
+- **铁砧**：强化装备与打造装备。
+- **主线与悬赏板（`J`）**：接取前两章 9 环主线任务链与 3 槽可刷新悬赏，活着撤离后自动结算领赏。
+- **升级台（`U`）**：花费金币购买永久基地设施升级（仓库扩容、保险箱格数、药水携带量、卖价加成等）。
+- **北面出发门（`G`）**：确认配装并进入裂隙。
 
-| Layer | Directory / Files | Responsibility |
+### 2. 固定地图、三区风险与深区黑暗
+- 首期开放固定布局地图「灰烬边陲」：包含 9 处地标、41 只开局固定布防的敌人（不凭空刷怪），可记路、可规划路线。
+- 地图按风险分为三层：**外围（绿区）**搜基础补给与材料，**腹地（黄区）**获取进阶装备与裂隙钥匙，**深区（红区）**产出暗金装备、技能书、警报保险箱与驻区首领。
+- 密林、乱石堆与巨岩会**阻挡视线与弹道**，拐角遭遇双向公平——既可能撞怪，也能贴角绕背先手。
+- **深区黑暗博弈**：深区无光时视野缩至 6 米并承受易伤与暴击减半；点燃火把（燃烧 90 秒）视野扩至 13.5 米并消除黑暗惩罚，但也更容易惊动远处敌人。
+
+### 3. 剑与魔法的硬核战斗
+- **局内不变强**：取消打怪升级、取消局内技能三选一、取消脱战自动回血，带进去的装备与补给就是全部。
+- **三系 8 类武器与 13 个技能**：
+  - 近战（长剑、巨剑、弯刀、战锤、霜槌）受**耐力**约束，短按轻击、长按直接蓄力重击（减半重甲减免并破驻守者正面盾 2 秒），近战命中可回复少量耐力；
+  - 远程（短弓）消耗背包箭矢，近身受压时自动触发推开；
+  - 法术（法杖）普攻消耗少量耐力，法术技能按每局**记忆次数**计次，回基地补满。
+- **4 态感知 AI 与潜行背刺**：敌人分为驻守/巡逻、警觉、战斗、回归 4 态，同时具备视觉锥与听觉噪音判定；潜行绕至未进战敌人背后攻击可触发高额背刺。
+
+### 4. 读条搜刮、限时压力与撤离
+- **读条搜刮**：开箱、搜刮驻守者/精英/首领遗骸、破解警报保险箱均需读条（移动或翻滚打断会保留 50% 进度）；破解保险箱会拉响 40 米警报吸引周围原本布防的敌人。
+- **20 分钟单局限时**：18:00 触发风暴预警，20:00 裂隙崩塌（每秒损失 3% 最大生命）。
+- **两类撤离点**：北境堡垒的「回响之门」（无条件撤离）与 2 处「钥匙裂隙」（消耗 1 把裂隙钥匙）。撤离需原地读条 5 秒（移动取消，普通受击回退 1.5 秒，重击打断）。
+- **风险与代价**：阵亡会丢失未投保的穿戴装备与背包战利品，只有**保险箱**内的物品可带回（首领核心等任务核心不可放入保险箱，必须活着带出）。
+
+### 5. 开拓者等级（零属性膨胀，纯功能里程碑）
+- 经验**仅在成功撤离结算时**按带出战利品总值与主线完成情况发放，上限 10 级，阵亡不掉级。
+- 等级**不提供任何战斗白字属性**（攻击、生命、护甲恒定，避免高等级裸奔架空装备价值），每级只解锁搜打撤功能与后勤里程碑：
+  - **Lv.2 / Lv.6 / Lv.10**：开箱、搜尸、破解保险箱读条时间 `-10% / -20% / -25%`
+  - **Lv.3**：解锁第 3 主动技能槽（`F / 3`）
+  - **Lv.4 / Lv.8**：装备投保费用 `-15% / -30%`
+  - **Lv.5 / Lv.9**：基地仓库容量永久 `+6 / +12` 格
+  - **Lv.7**：基地出售战利品价格 `+8%`
+  - **Lv.10**：撤离读条缩短 1 秒（`5s → 4s`）
+
+---
+
+## 操作说明
+
+### 桌面端（键鼠）
+- **移动与攻击**：`WASD` / 方向键或左键点地移动；短按左键轻击，长按左键（≥0.22 秒）直接蓄力重击；`Shift + 左键` 原地攻击；滚轮缩放视角。
+- **潜行与翻滚**：按住 `Ctrl` 潜行（降低噪音与被发现距离）；`Space` 翻滚（0.34 秒无敌，可打断读条与蓄力）。
+- **技能与补给**：`右键 / 1` 武器专属武技，`Q / 2` 第 2 技能，`F / 3` 第 3 技能（3 级解锁）；`R / 4` 喝治疗药水（读条 1.2 秒），`T` 点燃火把。
+- **交互与面板**：`E` 与建筑/容器/遗骸/撤离点交互；`B / I / Tab` 打开背包（基地中为仓库）；`N` 世界地图；`U` 基地升级；`J` 主线与悬赏；`G` 基地出发门；`P` 暂停；`M` 静音；局后按 `R` 返回基地。
+- **物品操作**：在背包或仓库中右键点击任意物品，可快速穿戴、卸下、转入保险箱、投保或出售/分解。
+
+### 移动端（触屏）
+- 左侧虚拟摇杆控制移动，右侧提供攻击（短按轻击/长按蓄力）、翻滚、潜行切换、技能槽、药水/火把补给、交互与背包/地图按钮。
+
+### 调试用 URL Hash 参数
+可在页面地址后拼接 `#key=val&...`：
+- 画面与性能：`q=<0.4..2>`（渲染分辨率倍率）、`lite=1`（精简画质）、`nodof=1`、`noopt=1`、`rotate=0|1|-1`
+- 测试调试：`reset=1`（清档重开）、`gold=<n>`（设定金币）、`camp=0`（跳过基地直接进局）、`raid=<s>`（推进局内秒数）、`lit=1`（开局点火把）、`zone=red`（传送至深区）
+
+---
+
+## 模块架构（`src/`）
+
+严格遵循单向下行依赖（`core -> data -> render/audio/world -> gameplay -> ui -> app`）：
+
+| 层级 | 目录与核心文件 | 职责 |
 | :--- | :--- | :--- |
-| **Core** | `src/core/three.js`, `util.js`, `bus.js`, `formulas.js`, `storage.js` | Three.js entry, math/noise/RNG utilities, `BUS` event bus, shared ARPG formulas, `localStorage` persistence wrapper |
-| **Data** | `src/data/biomes.js`, `monsters.js`, `skills.js`, `items.js` | Biome palettes & weather presets, monster stats/elite affixes/eyes, skill catalog, item bases/prefixes/uniques/shrines |
-| **Render & Audio** | `src/render/camera.js`, `gfx.js`, `post.js`, `fx.js`, `weather.js`, `biome-look.js`, `rig.js`, `bestiary.js`, `src/audio/synth.js` | Isometric snapped camera, custom instanced/soup materials, multi-pass post FX (SSAO, mist, DoF, bloom, pixel-grid upsample), pooled lights/sprites/debris, procedural Web Audio SFX & music |
-| **World** | `src/world/constants.js`, `layout.js`, `props.js`, `flora.js`, `terrain.js` | Deterministic POI & road graph generation (`genLayout`), landmarks & bridges, biome props/foliage, chunked terrain streaming (`buildBoard`, `updateChunkStreaming`) |
-| **Gameplay** | `src/gameplay/state.js`, `fog.js`, `combat-text.js`, `physics.js`, `loot.js`, `inventory.js`, `skill-tree.js`, `combat.js`, `skills.js`, `hero.js`, `monsters.js`, `floor.js` | Game state `G`, dirty-tracked fog of war, crit/elemental damage floaters, capsule terrain collision, loot/shrines/forging, skill drafting, combat/boss logic, hero & monster AI, floor transitions |
-| **UI** | `src/ui/pixelfont.js`, `context.js`, `primitives.js`, `orbs.js`, `minimap.js`, `hud-desktop.js`, `hud-mobile.js`, `modals.js`, `world-overlay.js`, `input.js`, `index.js` | 5×7 pixel font + icons, cached HP/Mana orbs (`ImageData`), cached minimap & world map, desktop & mobile HUDs, modals (pause/altar/forge/bag/defeat), floating damage numbers & world tooltips |
-| **App** | `src/app/main.js`, `src/index.html` | Composition root wiring `BUS` events, saved preferences, frame loop (`step`/`boot`/`start`/`window.__cw`), and the Vite entry page |
-| **Extraction loop** | `src/data/camp.js`, `src/gameplay/camp.js`, `raid.js`, `containers.js`, `item-actions.js`, `src/ui/camp.js`, `item-menu.js` | Base upgrade, salvage and container tables; the persistent base (stash, loadout, gold, upgrades); raid rules (timer, frenzy, extraction channel, rifts); openable containers; what can be done with an item and why not (`itemActions`); stash, departure and result screens; the item context menu and its buttons |
-| **Base map** | `genCampLayout` in `src/world/layout.js`, `buildBoard(..., 'camp')` in `src/world/terrain.js`, the base buildings and fence in `src/world/props.js`, `populateCamp` in `src/gameplay/floor.js` | A fixed small map in Ashen Pass: the keep gatehouse as the departure gate, four function buildings around a plaza, a fence ring; no monsters |
+| **Core** | `src/core/three.js`, `util.js`, `bus.js`, `formulas.js`, `storage.js` | Three.js 封装、数学与随机工具、`BUS` 事件总线、共享公式、`localStorage` 安全持久化 |
+| **Data** | `src/data/biomes.js`, `maps.js`, `monsters.js`, `skills.js`, `items.js`, `camp.js`, `quests.js` | 群系配色、固定地图布局定义、怪物与精英词缀表、13 技能表、武器装备/消耗品表、基地/容器/里程碑表、主线任务链 |
+| **Render & Audio** | `src/render/camera.js`, `gfx.js`, `post.js`, `fx.js`, `weather.js`, `biome-look.js`, `rig.js`, `bestiary.js`, `src/audio/synth.js` | 俯视角像素对齐相机、实例化材质与后处理管线（SSAO、雾效、景深、泛光）、特效与角色骨骼装配、Web Audio 程序化合成音效 |
+| **World** | `src/world/constants.js`, `layout.js`, `props.js`, `flora.js`, `terrain.js` | 基地与裂隙地图布局生成、遮挡地物与地标建筑、分块流式地形加载与视线射线检测 |
+| **Gameplay** | `src/gameplay/state.js`, `camp.js`, `raid.js`, `quests.js`, `ai.js`, `fog.js`, `combat.js`, `combat-text.js`, `physics.js`, `loot.js`, `containers.js`, `inventory.js`, `item-actions.js`, `skills.js`, `hero.js`, `monsters.js`, `floor.js` | 局外营地与存档状态、单局撤离与崩塌规则、主线判定、4 态感知 AI 与噪音传播、视线遮挡迷雾、战斗/防御/背刺、容器与遗骸读条搜刮、背包/保险箱/装备系统 |
+| **UI** | `src/ui/pixelfont.js`, `context.js`, `primitives.js`, `orbs.js`, `minimap.js`, `hud-desktop.js`, `hud-mobile.js`, `camp.js`, `item-menu.js`, `modals.js`, `world-overlay.js`, `input.js`, `index.js` | 像素字体与图标、血耐球、小地图与世界地图、桌面/触屏 HUD、营地/撤离/结算面板、物品菜单、键鼠与触屏输入分发 |
+| **App** | `src/app/main.js`, `src/index.html` | 组合根：事件绑定、存档加载、主循环驱动、Vite 单文件入口页 |
