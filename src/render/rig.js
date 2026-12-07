@@ -253,7 +253,7 @@ export const SPEC = {
   ogre: { hip: 0.43, pelvisH: 0.08, torsoH: 0.5, shX: 0.3, shY: 0.43, uArm: 0.25, lArm: 0.3, hipX: 0.12, uLeg: 0.21, lLeg: 0.21, stride: 0.5, lean: 0.1, stoop: 0.14, eyeX: 0.055, eyeY: 0.125, eyeZ: 0.15, top: 1.2 },
 };
 
-export const RIGOUT = { headM: _M[3], handR: new THREE.Vector3(), handL: new THREE.Vector3(), tip: new THREE.Vector3(), torch: new THREE.Vector3() };
+export const RIGOUT = { headM: _M[3], handR: new THREE.Vector3(), handL: new THREE.Vector3(), base: new THREE.Vector3(), tip: new THREE.Vector3(), torch: new THREE.Vector3() };
 
 export function rigHuman(kit, sp, e) {
   const s = e.scale || 1, mv = e.mv, ph = e.ph, fl = e.flash || 0, tint = e.tint || null, fz = e.flinch || 0;
@@ -273,6 +273,27 @@ export function rigHuman(kit, sp, e) {
     if (t < 0.38) { const u = easeInOut(t / 0.38); shR = lerp(shR, -3.35, u); elR = lerp(elR, -0.95, u); bladeA = lerp(bladeA, -2.95, u); twist = lerp(twist, -0.42, u); lean = lerp(lean, -0.12, u); }
     else if (t < 0.52) { const u = easeIn((t - 0.38) / 0.14); shR = lerp(-3.35, -0.85, u); elR = lerp(-0.95, -0.12, u); bladeA = lerp(-2.95, 1.75, u); twist = lerp(-0.42, 0.42, u); lean = lerp(-0.12, 0.26, u); lunge = 0.14 * u; dip = 0.05 * u; }
     else { const u = easeOut((t - 0.52) / 0.48); shR = lerp(-0.85, shR, u); elR = lerp(-0.12, elR, u); bladeA = lerp(1.75, bladeA, u); twist = lerp(0.42, twist, u); lean = lerp(0.26, lean, u); lunge = 0.14 * (1 - u); dip = 0.05 * (1 - u); }
+  } else if (e.charging) {
+    const u = easeOut(Math.min(1, 0.18 + (e.chargeProg || 0) * 0.82));
+    if (e.isBow) {
+      const trem = e.chargeReady ? Math.sin((e._chargeAnimT || 0) * 34) * 0.02 : 0;
+      shR = lerp(shR, -1.48, u) + trem;
+      elR = lerp(elR, -0.18, u);
+      bladeA = lerp(bladeA, 1.52, u);
+      shL = lerp(shL, -1.38, u);
+      elL = lerp(elL, -1.22, u);
+      twist = lerp(twist, -0.26, u);
+      dip += 0.03 * u;
+    } else {
+      const trem = e.chargeReady ? Math.sin((e._chargeAnimT || 0) * 38) * 0.035 : 0;
+      shR = lerp(shR, -2.55, u) + trem;
+      elR = lerp(elR, -0.82, u);
+      bladeA = lerp(bladeA, -2.25, u);
+      rzR = lerp(rzR, -0.22, u) + trem * 0.6;
+      twist = lerp(twist, -0.34, u);
+      lean = lerp(lean, -0.10, u);
+      dip += 0.04 * u;
+    }
   }
   const bob = -sp.uLeg * (1 - Math.cos(sw)) - dip + (e.heavy ? Math.abs(Math.sin(ph)) * 0.035 * mv : Math.abs(Math.sin(ph)) * 0.02 * mv);
   const rollPitch = e.rollPitch || 0, jumpY = e.jumpY || 0;
@@ -290,7 +311,15 @@ export function rigHuman(kit, sp, e) {
   RIGOUT.handR.set(0, -sp.lArm, 0).applyMatrix4(M7);
   RIGOUT.handL.set(0, -sp.lArm, 0).applyMatrix4(M5);
   const I = KIT.item, psiR = shR + elR + fz * 0.4, psiL = shL + elL + fz * 0.5;
-  if (e.weapon) { const M8 = xf(_M[8], M7, 0, -sp.lArm, 0, bladeA - psiR, 0, 0, e.wScale || 1, e.wScale || 1, e.wScale || 1); e.weapon.put(M8, fl, e.weaponTint || null); RIGOUT.tip.set(0, 0.6, 0).applyMatrix4(M8); }
+  if (e.weapon) {
+    const M8 = xf(_M[8], M7, 0, -sp.lArm, 0, bladeA - psiR, 0, 0, e.wScale || 1, e.wScale || 1, e.wScale || 1);
+    const wFl = Math.max(fl, e.weaponFlash || 0);
+    e.weapon.put(M8, wFl, e.weaponGlowTint || e.weaponTint || null);
+    const bl = e.weaponBaseLocal || [0, 0.08, 0];
+    const tl = e.weaponTipLocal || [0, 0.6, 0];
+    RIGOUT.base.set(bl[0], bl[1], bl[2]).applyMatrix4(M8);
+    RIGOUT.tip.set(tl[0], tl[1], tl[2]).applyMatrix4(M8);
+  }
   if (e.shield) { const M9 = xf(_M[9], M5, 0.04, -sp.lArm * 0.6, 0.06, -psiL + 0.05, 0.25, 0); e.shield.put(M9, fl, e.shieldTint || null); }
   if (e.torch) { const M9 = xf(_M[9], M5, 0, -sp.lArm, 0, 0.25 - psiL, 0, 0); I.torch.put(M9, 0, null); RIGOUT.torch.set(0, 0.46, 0).applyMatrix4(M9); }
   if (e.helm) I.helm.put(M3, fl, e.helmTint || null);
@@ -339,7 +368,7 @@ export const DEB = [];
 const _dq = new THREE.Quaternion(), _ds = new THREE.Vector3(), _dm = new THREE.Matrix4();
 
 export function addDebris(batch, mat, tint, vx, vy, vz, spin, life, o = {}) {
-  if (DEB.length > 520) return null;
+  if (!batch || DEB.length > 520) return null;
   const d = {
     batch, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3(),
     vx, vy, vz, w: new THREE.Vector3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).normalize(),

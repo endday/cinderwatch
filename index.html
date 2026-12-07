@@ -23980,6 +23980,7 @@ var RIGOUT = {
 	headM: _M[3],
 	handR: new Ci(),
 	handL: new Ci(),
+	base: new Ci(),
 	tip: new Ci(),
 	torch: new Ci()
 };
@@ -24058,6 +24059,27 @@ function rigHuman(kit, sp, e) {
 			lunge = .14 * (1 - u);
 			dip = .05 * (1 - u);
 		}
+	} else if (e.charging) {
+		const u = easeOut(Math.min(1, .18 + (e.chargeProg || 0) * .82));
+		if (e.isBow) {
+			const trem = e.chargeReady ? Math.sin((e._chargeAnimT || 0) * 34) * .02 : 0;
+			shR = lerp(shR, -1.48, u) + trem;
+			elR = lerp(elR, -.18, u);
+			bladeA = lerp(bladeA, 1.52, u);
+			shL = lerp(shL, -1.38, u);
+			elL = lerp(elL, -1.22, u);
+			twist = lerp(twist, -.26, u);
+			dip += .03 * u;
+		} else {
+			const trem = e.chargeReady ? Math.sin((e._chargeAnimT || 0) * 38) * .035 : 0;
+			shR = lerp(shR, -2.55, u) + trem;
+			elR = lerp(elR, -.82, u);
+			bladeA = lerp(bladeA, -2.25, u);
+			rzR = lerp(rzR, -.22, u) + trem * .6;
+			twist = lerp(twist, -.34, u);
+			lean = lerp(lean, -.1, u);
+			dip += .04 * u;
+		}
 	}
 	const bob = -sp.uLeg * (1 - Math.cos(sw)) - dip + (e.heavy ? Math.abs(Math.sin(ph)) * .035 * mv : Math.abs(Math.sin(ph)) * .02 * mv);
 	const rollPitch = e.rollPitch || 0, jumpY = e.jumpY || 0;
@@ -24079,8 +24101,20 @@ function rigHuman(kit, sp, e) {
 	const I = KIT.item, psiR = shR + elR + fz * .4, psiL = shL + elL + fz * .5;
 	if (e.weapon) {
 		const M8 = xf(_M[8], M7, 0, -sp.lArm, 0, bladeA - psiR, 0, 0, e.wScale || 1, e.wScale || 1, e.wScale || 1);
-		e.weapon.put(M8, fl, e.weaponTint || null);
-		RIGOUT.tip.set(0, .6, 0).applyMatrix4(M8);
+		const wFl = Math.max(fl, e.weaponFlash || 0);
+		e.weapon.put(M8, wFl, e.weaponGlowTint || e.weaponTint || null);
+		const bl = e.weaponBaseLocal || [
+			0,
+			.08,
+			0
+		];
+		const tl = e.weaponTipLocal || [
+			0,
+			.6,
+			0
+		];
+		RIGOUT.base.set(bl[0], bl[1], bl[2]).applyMatrix4(M8);
+		RIGOUT.tip.set(tl[0], tl[1], tl[2]).applyMatrix4(M8);
 	}
 	if (e.shield) {
 		const M9 = xf(_M[9], M5, .04, -sp.lArm * .6, .06, -psiL + .05, .25, 0);
@@ -24146,7 +24180,7 @@ var _dq = new Ri();
 var _ds = new Ci();
 var _dm = new sr();
 function addDebris(batch, mat, tint, vx, vy, vz, spin, life, o = {}) {
-	if (DEB.length > 520) return null;
+	if (!batch || DEB.length > 520) return null;
 	const d = {
 		batch,
 		p: new Ci(),
@@ -30121,6 +30155,14 @@ function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1, opts = {}) 
 	const sb = opts.charged ? .4 : isFire ? .35 : isStorm ? 2.9 : isFrost ? 2.7 : 1.75;
 	const sz = reach * (arcDeg > 240 ? 2.05 : 1.55);
 	fxTimed(7, h.x + fx * (arcDeg > 240 ? .1 : .7), h.y + .9, h.z + fz * (arcDeg > 240 ? .1 : .7), sz, sz, sr, sg, sb, .95, .22, { rot });
+	if (opts.charged) {
+		lightFlash(h.x + fx * .9, h.y + 1, h.z + fz * .9, 0xffc864, 340, .28, 14);
+		fxSparks(h.x + fx * .9, h.y + .95, h.z + fz * .9, 14, 5.2, sr, sg, sb, {
+			size: .065,
+			grav: 5,
+			life: .55
+		});
+	}
 	BUS.emit("sfx", {
 		name: "slash",
 		x: h.x,
@@ -30248,6 +30290,8 @@ function hitHero(dmg, kx, kz, opts = {}) {
 		h.charging = false;
 		h.chargeReady = false;
 		h.atkHoldT = 0;
+		h.chargeBurstT = 0;
+		h.chargePartAcc = 0;
 	}
 	const mitigation = calcArmorMitigation(h.stats.armor);
 	let blockMul = 1;
@@ -30310,6 +30354,13 @@ function heroDie() {
 	h.hp = 0;
 	h.dead = true;
 	h.alive = false;
+	h.charging = false;
+	h.chargeReady = false;
+	h.atkHoldT = 0;
+	h.chargeBurstT = 0;
+	h.chargePartAcc = 0;
+	h.weaponFlash = 0;
+	h.weaponGlowTint = null;
 	G.extracting = 0;
 	G.extractTarget = null;
 	G.channel = null;
@@ -30922,12 +30973,21 @@ function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
 			charged,
 			heavy: charged,
 			life: (range + 8) / projSpd,
-			col: [
+			col: charged ? [
+				3.4,
+				2.45,
+				.75
+			] : [
 				2.4,
 				2.1,
 				1.3
 			],
-			rad: .28
+			rad: charged ? .36 : .28
+		});
+		if (charged) fxSparks(h.x + sx * .65, h.y + 1, h.z + sz * .65, 8, 3.8, 3.2, 2.3, .7, {
+			size: .055,
+			grav: 2,
+			life: .45
 		});
 		h.atkDur = (wDef.interval || .75) / Math.max(.4, spdMul);
 		h.atk = 0;
@@ -31031,6 +31091,8 @@ function triggerHeroDodge(dirX, dirZ) {
 	h.charging = false;
 	h.chargeReady = false;
 	h.atkHoldT = 0;
+	h.chargeBurstT = 0;
+	h.chargePartAcc = 0;
 	if (G.channel) cancelChannel(true, true);
 	let dx = dirX, dz = dirZ;
 	const len = Math.hypot(dx, dz);
@@ -31119,6 +31181,8 @@ function castSkillSlot(slotIdx, aimX, aimZ) {
 	h.charging = false;
 	h.chargeReady = false;
 	h.atkHoldT = 0;
+	h.chargeBurstT = 0;
+	h.chargePartAcc = 0;
 	BUS.emit("noise", {
 		x: h.x,
 		z: h.z,
@@ -31547,7 +31611,218 @@ function useHotbarSlot(idx) {
 	addFloater(h.x, h.y + 1.85, h.z, "箭矢剩余 " + countBagConsumable(h, "arrow"), "#9ef2b8", .9);
 	return false;
 }
+// src/gameplay/hero.js
+var CHARGE_ENTER_T = .22;
+var CHARGE_BURST_DUR = .28;
 var STAMINA_REGEN_DELAY = 1.3;
+var CHARGE_PALETTES = {
+	fire: {
+		rgb: [
+			2.4,
+			1,
+			.25
+		],
+		readyRgb: [
+			3.4,
+			1.55,
+			.4
+		],
+		tint: [
+			2.1,
+			1.05,
+			.45
+		],
+		css: "#ff9640",
+		readyCss: "#ffe090",
+		hex: 0xff8a30
+	},
+	storm: {
+		rgb: [
+			.65,
+			1.45,
+			2.7
+		],
+		readyRgb: [
+			1.1,
+			2.2,
+			3.6
+		],
+		tint: [
+			.85,
+			1.5,
+			2.3
+		],
+		css: "#68c8ff",
+		readyCss: "#d4f4ff",
+		hex: 7393535
+	},
+	frost: {
+		rgb: [
+			.55,
+			1.7,
+			2.6
+		],
+		readyRgb: [
+			1.15,
+			2.5,
+			3.5
+		],
+		tint: [
+			.8,
+			1.7,
+			2.3
+		],
+		css: "#78e4ff",
+		readyCss: "#e0fbff",
+		hex: 8448255
+	},
+	phys: {
+		rgb: [
+			2.2,
+			1.45,
+			.42
+		],
+		readyRgb: [
+			3.4,
+			2.35,
+			.72
+		],
+		tint: [
+			1.9,
+			1.45,
+			.72
+		],
+		css: "#f2b84b",
+		readyCss: "#fff0a8",
+		hex: 0xffd266
+	}
+};
+var WEAPON_BOUNDS = {
+	blade: {
+		base: [
+			0,
+			.08,
+			0
+		],
+		tip: [
+			0,
+			.7,
+			0
+		],
+		bow: false
+	},
+	sword: {
+		base: [
+			0,
+			.08,
+			0
+		],
+		tip: [
+			0,
+			.67,
+			0
+		],
+		bow: false
+	},
+	greatsword: {
+		base: [
+			0,
+			.12,
+			0
+		],
+		tip: [
+			0,
+			1.14,
+			0
+		],
+		bow: false
+	},
+	khopesh: {
+		base: [
+			0,
+			.11,
+			0
+		],
+		tip: [
+			0,
+			.66,
+			.3
+		],
+		bow: false
+	},
+	club: {
+		base: [
+			0,
+			.05,
+			0
+		],
+		tip: [
+			0,
+			.68,
+			0
+		],
+		bow: false
+	},
+	iceclub: {
+		base: [
+			0,
+			.05,
+			0
+		],
+		tip: [
+			0,
+			.72,
+			0
+		],
+		bow: false
+	},
+	bow: {
+		base: [
+			0,
+			-.34,
+			.08
+		],
+		tip: [
+			0,
+			.34,
+			.08
+		],
+		bow: true
+	},
+	staff: {
+		base: [
+			0,
+			-.1,
+			0
+		],
+		tip: [
+			0,
+			1.08,
+			0
+		],
+		bow: false
+	}
+};
+var _chargeTint = [
+	1,
+	1,
+	1
+];
+function getHeroChargeProgress(h) {
+	if (!h || !h.charging) return 0;
+	if (h.chargeReady) return 1;
+	return clamp(((h.atkHoldT || 0) - CHARGE_ENTER_T) / Math.max(.01, .38), 0, 1);
+}
+function getChargePalette(h) {
+	const st = h && h.stats ? h.stats : null;
+	if (!st) return CHARGE_PALETTES.phys;
+	const pw = st.powers;
+	const hasPow = (k) => !!(pw && typeof pw.has === "function" && pw.has(k));
+	if (st.fireDmg > .1 || hasPow("ember")) return CHARGE_PALETTES.fire;
+	if (st.shockDmg > .1 || hasPow("storm")) return CHARGE_PALETTES.storm;
+	if (st.frostDmg > .1 || hasPow("frost") || st.wClass === "frostmace") return CHARGE_PALETTES.frost;
+	return CHARGE_PALETTES.phys;
+}
 function starterGear() {
 	return {
 		weapon: {
@@ -31663,6 +31938,15 @@ function createHero(x, y, z) {
 		chargeReady: false,
 		atkAimX: x,
 		atkAimZ: z,
+		chargeBurstT: 0,
+		chargePartAcc: 0,
+		chargeProg: 0,
+		weaponFlash: 0,
+		weaponGlowTint: null,
+		_hasWTip: false,
+		_wTipX: x,
+		_wTipY: y + 1.3,
+		_wTipZ: z,
 		moveTarget: null,
 		targetMon: null,
 		lmbMode: null,
@@ -31837,6 +32121,7 @@ function updateHero(dt, input = {}) {
 	for (let i = 0; i < 3; i++) h.skillCds[i] = Math.max(0, h.skillCds[i] - dt);
 	h.comboReset = Math.max(0, h.comboReset - dt);
 	h.atkBuffer = Math.max(0, h.atkBuffer - dt);
+	h.chargeBurstT = Math.max(0, (h.chargeBurstT || 0) - dt);
 	h.outOfCombatT += dt;
 	h.staminaDelay = Math.max(0, (h.staminaDelay || 0) - dt);
 	if (h.staminaDelay <= 0 && h.stamina < h.maxStamina) {
@@ -32042,15 +32327,67 @@ function updateHero(dt, input = {}) {
 			triggerHeroAttack(atkX, atkZ, noLunge, { charged });
 		};
 		const canCharge = (wStyle === "melee" || wStyle === "ranged") && !G.channel && h.spinT <= 0;
+		const wasCharging = !!h.charging;
+		const wasReady = !!h.chargeReady;
 		if (holdAtkIntent && canCharge && h.atk < 0) {
 			h.atkHoldT = (h.atkHoldT || 0) + dt;
 			h.atkAimX = atkX;
 			h.atkAimZ = atkZ;
 			if (h.atkHoldT >= .22) {
 				h.charging = true;
+				if (!wasCharging) BUS.emit("sfx", {
+					name: "charge",
+					x: h.x,
+					z: h.z,
+					gain: .42,
+					p: .5
+				});
 				const adx = atkX - h.x, adz = atkZ - h.z;
 				if (Math.hypot(adx, adz) > .1) h.yaw = angDamp(h.yaw, Math.atan2(adx, adz), 14, dt);
 				if (h.atkHoldT >= .6) h.chargeReady = true;
+				const prog = getHeroChargeProgress(h);
+				const pal = getChargePalette(h);
+				const col = h.chargeReady ? pal.readyRgb : pal.rgb;
+				const validTip = h._hasWTip && Math.hypot(h._wTipX - h.x, h._wTipZ - h.z) < 3;
+				const wx = validTip ? h._wTipX : h.x - Math.cos(h.yaw) * .3;
+				const wy = validTip ? h._wTipY : h.y + 1.35;
+				const wz = validTip ? h._wTipZ : h.z + Math.sin(h.yaw) * .3;
+				if (!wasReady && h.chargeReady) {
+					h.chargeBurstT = CHARGE_BURST_DUR;
+					BUS.emit("sfx", {
+						name: "clash",
+						x: h.x,
+						z: h.z,
+						gain: .42,
+						p: .9
+					});
+					lightFlash(wx, wy, wz, pal.hex, 280, .24, 12);
+					fxSparks(wx, wy, wz, 10, 3.2, col[0], col[1], col[2], {
+						size: .06,
+						grav: 1.5,
+						life: .65
+					});
+					fxTimed(5, wx, wy, wz, 2.2, 2.2, col[0] * 1.2, col[1] * 1.2, col[2] * 1.2, 1, .24);
+					fxTimed(4, h.x, h.y + .1, h.z, 2.8, 2.8, col[0], col[1], col[2], .85, .28, { ground: true });
+				}
+				h.chargePartAcc = (h.chargePartAcc || 0) + dt * (h.chargeReady ? 26 : 12 + 14 * prog);
+				let spawned = 0;
+				while (h.chargePartAcc >= 1 && spawned < 6) {
+					h.chargePartAcc -= 1;
+					spawned++;
+					const a = rnd() * TAU;
+					const elev = (rnd() - .35) * 1.4;
+					const r0 = .75 + rnd() * .6;
+					const ox = Math.cos(a) * Math.cos(elev) * r0;
+					const oy = Math.sin(elev) * r0 * .75;
+					const oz = Math.sin(a) * Math.cos(elev) * r0;
+					const life = .22 + rnd() * .12;
+					fxPart(wx + ox, wy + oy, wz + oz, -ox / life, -oy / life, -oz / life, life, .042 + prog * .025, col[0], col[1], col[2], {
+						streak: 1,
+						drag: .2
+					});
+				}
+				if (h.chargePartAcc > 6) h.chargePartAcc = 0;
 			}
 		} else if (!holdAtkIntent && h.atkHeldPrev) {
 			if (h.atk < 0 && h.spinT <= 0 && !G.channel) {
@@ -32067,12 +32404,17 @@ function updateHero(dt, input = {}) {
 			h.atkHoldT = 0;
 			h.charging = false;
 			h.chargeReady = false;
-		} else if (holdAtkIntent && !canCharge && h.atk < 0 && h.spinT <= 0 && !G.channel) doSwing(false);
-		else if (!holdAtkIntent) {
+			h.chargePartAcc = 0;
+		} else if (holdAtkIntent && !canCharge && h.atk < 0 && h.spinT <= 0 && !G.channel) {
+			doSwing(false);
+			h.chargePartAcc = 0;
+		} else if (!holdAtkIntent) {
 			h.atkHoldT = 0;
 			h.charging = false;
 			h.chargeReady = false;
+			h.chargePartAcc = 0;
 		}
+		if (!h.charging) h.chargePartAcc = 0;
 		h.atkHeldPrev = holdAtkIntent;
 		if (h.atk >= 0) {
 			h.atk += dt / Math.max(.15, h.atkDur);
@@ -32164,18 +32506,84 @@ function updateHero(dt, input = {}) {
 function drawHero(hoverMon = null) {
 	const h = G.hero;
 	if (!h || h.dead) return;
+	const wb = WEAPON_BOUNDS[h.equip && h.equip.weapon && h.equip.weapon.mesh || "blade"] || WEAPON_BOUNDS.blade;
+	h.weaponBaseLocal = wb.base;
+	h.weaponTipLocal = wb.tip;
+	h.isBow = wb.bow;
+	const prog = getHeroChargeProgress(h);
+	const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+	const swingGlow = h.atk >= 0 && h.atkCharged ? clamp(1 - h.atk / .85, 0, 1) : 0;
+	const fp = .5 + .5 * Math.sin(G.t * 18);
+	const pal = getChargePalette(h);
+	h.chargeProg = prog;
+	h._chargeAnimT = G.t;
+	const glowLvl = h.charging ? .28 + .72 * prog + (h.chargeReady ? .35 * fp : 0) + burst * .55 : Math.max(swingGlow * .85, burst * .6);
+	if (glowLvl > .02) {
+		h.weaponFlash = Math.min(1.6, glowLvl * 1.15);
+		const baseT = h.weaponTint || [
+			1,
+			1,
+			1
+		];
+		const tw = clamp(glowLvl * .85, 0, 1);
+		_chargeTint[0] = lerp(baseT[0], pal.tint[0], tw);
+		_chargeTint[1] = lerp(baseT[1], pal.tint[1], tw);
+		_chargeTint[2] = lerp(baseT[2], pal.tint[2], tw);
+		h.weaponGlowTint = _chargeTint;
+		h.lI = 76 + glowLvl * 75;
+		h.lCol = pal.hex;
+	} else {
+		h.weaponFlash = 0;
+		h.weaponGlowTint = null;
+		h.lI = 76;
+		h.lCol = 0xffa654;
+	}
 	rigHuman(KIT.foot, SPEC.foot, h);
+	if (h.weapon) {
+		h._hasWTip = true;
+		if (wb.bow) {
+			h._wTipX = (RIGOUT.base.x + RIGOUT.tip.x) * .5;
+			h._wTipY = (RIGOUT.base.y + RIGOUT.tip.y) * .5;
+			h._wTipZ = (RIGOUT.base.z + RIGOUT.tip.z) * .5;
+		} else {
+			h._wTipX = RIGOUT.tip.x;
+			h._wTipY = RIGOUT.tip.y;
+			h._wTipZ = RIGOUT.tip.z;
+		}
+	} else h._hasWTip = false;
+	if (h.weapon && (h.charging || swingGlow > .05)) {
+		const auraCol = h.chargeReady || swingGlow > .3 ? pal.readyRgb : pal.rgb;
+		const str = h.charging ? .38 + .62 * prog + (h.chargeReady ? .25 * fp : 0) : swingGlow;
+		const bx = RIGOUT.base.x, by = RIGOUT.base.y, bz = RIGOUT.base.z;
+		const tx = RIGOUT.tip.x, ty = RIGOUT.tip.y, tz = RIGOUT.tip.z;
+		if (FX.segs) {
+			FX.segs.push(bx, by, bz, .032 + .03 * str, tx, ty, tz, .022 + .02 * str, auraCol[0] * 1.2, auraCol[1] * 1.2, auraCol[2] * 1.2, .65 * str);
+			FX.segs.push(bx, by, bz, .085 + .05 * str, tx, ty, tz, .065 + .04 * str, auraCol[0], auraCol[1], auraCol[2], .28 * str);
+		}
+		const gMix = wb.bow ? .5 : .62;
+		const gx = lerp(bx, tx, gMix), gy = lerp(by, ty, gMix), gz = lerp(bz, tz, gMix);
+		const gSz = (.75 + .65 * str + burst * .45) * (wb.bow ? .85 : 1);
+		if (FX.add) {
+			FX.add.push(gx, gy, gz, gSz, gSz, 0, 0, auraCol[0], auraCol[1], auraCol[2], .35 * str, 2, 0, 0, 0);
+			if (h.charging || burst > 0) {
+				const starSz = .55 + .55 * prog + (h.chargeReady ? .4 * fp : 0) + burst * .65;
+				FX.add.push(h._wTipX, h._wTipY, h._wTipZ, starSz, starSz, G.t * 3.5, 0, auraCol[0] * 1.15, auraCol[1] * 1.15, auraCol[2] * 1.15, .6 * str, 5, 1.3, .15, 0);
+			}
+		}
+	}
 	const pulse = .8 + .2 * Math.sin(G.t * 4);
 	if (h.buffs.barrier > 0 && h.buffs.barrierHp > 0) FX.add.push(h.x, h.y + .1, h.z, 2.3 * pulse, 2.3 * pulse, 0, 0, .55, 1.85, 2.8, .85, 4, 0, .5, 1);
 	else if (h.buffs.shield > 0) FX.add.push(h.x, h.y + .08, h.z, 2.2 * pulse, 2.2 * pulse, 0, 0, 2.4, 2, .7, .85, 4, 0, .5, 1);
-	else if (h.charging) {
-		const cr = h.chargeReady ? 2.8 : 1.7;
-		const cg = h.chargeReady ? 1.8 : 1.2;
-		const cb = h.chargeReady ? .35 : .6;
-		FX.add.push(h.x, h.y + .08, h.z, 1.65 * pulse, 1.65 * pulse, 0, 0, cr, cg, cb, .78, 4, 0, .5, 1);
-	} else {
+	else if (!h.charging) {
 		const a = h.stealth ? .22 : h.invuln > 0 ? .85 : .35;
 		FX.add.push(h.x, h.y + .06, h.z, 1.15, 1.15, 0, 0, h.stealth ? .5 : .9, h.stealth ? 1.6 : 1.35, 1.9, a, 4, 0, .55, 1);
+	}
+	if (h.charging) {
+		const cCol = h.chargeReady ? pal.readyRgb : pal.rgb;
+		const readyPulse = h.chargeReady ? .88 + .16 * Math.sin(G.t * 14) : 1;
+		const innerR = lerp(.9, 2.05, prog) * readyPulse;
+		FX.add.push(h.x, h.y + .08, h.z, 2.05, 2.05, 0, 0, cCol[0] * .65, cCol[1] * .65, cCol[2] * .65, .36, 4, 0, .5, 1);
+		FX.add.push(h.x, h.y + .09, h.z, innerR, innerR, 0, 0, cCol[0], cCol[1], cCol[2], h.chargeReady ? .88 : .72, 4, 0, .5, 1);
 	}
 	const glowSz = h.torch ? 3.8 : 2.2;
 	FX.add.push(h.x, h.y + 1, h.z, glowSz, glowSz, 0, 0, 1.1, .72, .32, (h.torch ? .22 : .12) * pulse, 2, 0, 0, 0);
@@ -35945,6 +36353,7 @@ var U = {
 	},
 	_atkTouchId: null,
 	_touchAtkDown: false,
+	_mouseHoldAtk: false,
 	_btnFlash: {},
 	_topLeftMaxX: 250,
 	_topRightMinX: 1e3,
@@ -36004,6 +36413,7 @@ function clearActiveTouchControls() {
 	U._joy.moved = false;
 	U._atkTouchId = null;
 	U._touchAtkDown = false;
+	U._mouseHoldAtk = false;
 }
 function hexCss(h) {
 	return "#" + (h >>> 0).toString(16).padStart(6, "0");
@@ -36380,8 +36790,18 @@ function castSlotWithFeedback(slotIdx) {
 	const aim = getSkillAim(sk ? sk.id : "skill");
 	castSkillSlot(slotIdx, aim.x, aim.z);
 }
-function nearRift(h) {
-	let best = null, bd = 3.8;
+var INTERACT_RANGE = {
+	rift: 3.8,
+	forge: 3.8,
+	station: 3.4,
+	container: 3,
+	corpse: 3,
+	shrine: 3,
+	loot: 4.6,
+	chest: 2.8
+};
+function nearRift(h, r = INTERACT_RANGE.rift) {
+	let best = null, bd = r;
 	if (G.portal) {
 		const d = Math.hypot(h.x - G.portal.x, h.z - G.portal.z);
 		if (d < bd) {
@@ -36403,7 +36823,7 @@ function nearRift(h) {
 	}
 	return best;
 }
-function nearStation(h, r = 3.2) {
+function nearStation(h, r = INTERACT_RANGE.station) {
 	let best = null, bd = r;
 	for (const s of G.stations) {
 		if (!s || !s.alive) continue;
@@ -36415,6 +36835,54 @@ function nearStation(h, r = 3.2) {
 	}
 	return best;
 }
+function nearestShrine(h, range = INTERACT_RANGE.shrine) {
+	if (!G.shrines) return null;
+	let best = null, bd = range;
+	for (const s of G.shrines) {
+		if (!s || s.used) continue;
+		const d = Math.hypot(h.x - s.x, h.z - s.z);
+		if (d < bd) {
+			bd = d;
+			best = s;
+		}
+	}
+	return best;
+}
+function nearestGroundLootIdx(h, range = INTERACT_RANGE.loot) {
+	if (!G.loot || !G.loot.length) return -1;
+	let bestIdx = -1, bd = range;
+	for (let i = 0; i < G.loot.length; i++) {
+		const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
+		if (d < bd) {
+			bd = d;
+			bestIdx = i;
+		}
+	}
+	return bestIdx;
+}
+function nearestChest(h, range = INTERACT_RANGE.chest) {
+	if (!G.chests) return null;
+	let best = null, bd = range;
+	for (const c of G.chests) {
+		if (!c || c.broken) continue;
+		const d = Math.hypot(h.x - c.x, h.z - c.z);
+		if (d < bd) {
+			bd = d;
+			best = c;
+		}
+	}
+	return best;
+}
+var STATION_ICONS = {
+	campDepot: "bag",
+	campBoard: "banner",
+	campAltar: "shrine"
+};
+var STATION_SHORT = {
+	campDepot: "仓库",
+	campBoard: "悬赏",
+	campAltar: "升级"
+};
 function openItemMenu(target) {
 	if (isTouchHud() || !target) return false;
 	U.itemMenu = Object.assign({}, target, {
@@ -36432,7 +36900,7 @@ function tryInteract() {
 	if (!h || h.dead || G.phase !== "play") return false;
 	if (G.extracting > 0) return false;
 	const inRaid = G.scene === "raid";
-	const rift = nearRift(h);
+	const rift = nearRift(h, INTERACT_RANGE.rift);
 	if (rift) {
 		U.riftSel = rift;
 		U.invOpen = false;
@@ -36446,7 +36914,7 @@ function tryInteract() {
 		});
 		return true;
 	}
-	if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) {
+	if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < INTERACT_RANGE.forge) {
 		if (inRaid) {
 			addFloater(h.x, h.y + 1.7, h.z, "铁砧只能在营地使用", "#cbb892", 1);
 			return true;
@@ -36460,7 +36928,7 @@ function tryInteract() {
 		return true;
 	}
 	if (!inRaid) {
-		const st = nearStation(h);
+		const st = nearStation(h, INTERACT_RANGE.station);
 		if (!st) return false;
 		U.campTab = CAMP_STATIONS[st.kind].tab;
 		U.campSel = null;
@@ -36476,44 +36944,23 @@ function tryInteract() {
 		});
 		return true;
 	}
-	const box = nearestContainer(h, 2.6);
+	const box = nearestContainer(h, INTERACT_RANGE.container);
 	if (box) return beginOpenContainer(box);
-	const cp = nearestCorpse(h, 2.6);
+	const cp = nearestCorpse(h, INTERACT_RANGE.corpse);
 	if (cp) return beginLootCorpse(cp);
-	if (G.shrines) {
-		let bestS = null, bestD = 2.8;
-		for (const s of G.shrines) {
-			if (s.used) continue;
-			const d = Math.hypot(h.x - s.x, h.z - s.z);
-			if (d < bestD) {
-				bestD = d;
-				bestS = s;
-			}
-		}
-		if (bestS) {
-			activateShrine(bestS);
-			return true;
-		}
+	const bestS = nearestShrine(h, INTERACT_RANGE.shrine);
+	if (bestS) {
+		activateShrine(bestS);
+		return true;
 	}
-	if (G.loot && G.loot.length) {
-		let bestIdx = -1, bestD = 4.6;
-		for (let i = 0; i < G.loot.length; i++) {
-			const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
-			if (d < bestD) {
-				bestD = d;
-				bestIdx = i;
-			}
-		}
-		if (bestIdx >= 0) {
-			pickupGroundLoot(bestIdx);
-			return true;
-		}
+	const lootIdx = nearestGroundLootIdx(h, INTERACT_RANGE.loot);
+	if (lootIdx >= 0) {
+		pickupGroundLoot(lootIdx);
+		return true;
 	}
-	if (G.chests) {
-		for (const c of G.chests) if (!c.broken && Math.hypot(h.x - c.x, h.z - c.z) < 2.6) {
-			breakChestsAround(h.x, h.z, 2.8);
-			return true;
-		}
+	if (nearestChest(h, INTERACT_RANGE.chest)) {
+		breakChestsAround(h.x, h.z, INTERACT_RANGE.chest);
+		return true;
 	}
 	return false;
 }
@@ -36521,89 +36968,108 @@ function findNearbyInteract() {
 	const h = G.hero;
 	if (!h || h.dead || G.phase !== "play") return null;
 	const inRaid = G.scene === "raid";
-	const rift = nearRift(h);
+	const rift = nearRift(h, INTERACT_RANGE.rift);
 	if (rift) {
+		const obj = rift.kind === "exit" ? G.exits[rift.idx] : G.portal;
 		if (!inRaid) return {
 			kind: "rift",
 			label: "[E] 出发门 · 进入裂隙",
+			shortLabel: "出发",
+			icon: "shrine",
 			color: "#8ff2dc",
-			obj: G.portal
+			obj
 		};
 		const opt = riftOptions(rift);
 		const tag = opt && opt.canDeep ? " · 撤离 / 深入" : opt && !opt.canExtract ? " · 需要裂隙钥匙" : " · 撤离";
+		const shortLabel = opt && opt.canDeep ? "裂隙" : opt && !opt.canExtract ? "需钥匙" : "撤离";
 		return {
 			kind: "rift",
 			label: "[E] " + (opt ? opt.name : "裂隙") + tag,
+			shortLabel,
+			icon: "shrine",
 			color: "#6ee7ff",
-			obj: G.portal
+			obj
 		};
 	}
-	if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) return {
+	if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < INTERACT_RANGE.forge) return {
 		kind: "forge",
 		label: inRaid ? "灰烬铁砧 · 回营地才能用" : "[E] 灰烬铁砧 · 赌博 / 强化",
+		shortLabel: "铁砧",
+		icon: "forge",
 		color: "#ffae47",
-		obj: G.forge
+		obj: G.forge,
+		disabled: inRaid
 	};
 	if (!inRaid) {
-		const st = nearStation(h, 3.4);
+		const st = nearStation(h, INTERACT_RANGE.station);
 		if (!st) return null;
 		const def = CAMP_STATIONS[st.kind];
 		return {
 			kind: "station",
 			label: "[E] " + def.name + " · " + def.label,
+			shortLabel: STATION_SHORT[st.kind] || "交互",
+			icon: STATION_ICONS[st.kind] || "hand",
 			color: def.color,
 			obj: st
 		};
 	}
-	const box = nearestContainer(h, 3);
+	const box = nearestContainer(h, INTERACT_RANGE.container);
 	if (box) {
 		const def = CONTAINERS[box.kind] || CONTAINERS.crate;
 		return {
 			kind: "container",
 			label: "[E] " + (box.kind === "safe" ? "破解 " : "搜刮 ") + (box.customName || def.name) + " (" + (def.channel || 1.2) + "s)",
+			shortLabel: box.kind === "safe" ? "破解" : "搜刮",
+			icon: box.kind === "safe" ? "hand" : "bag",
 			color: box.kind === "safe" ? "#ff7a48" : "#e6c07a",
 			obj: box
 		};
 	}
-	const cp = nearestCorpse(h, 3);
+	const cp = nearestCorpse(h, INTERACT_RANGE.corpse);
 	if (cp) return {
 		kind: "corpse",
 		label: "[E] 搜刮 " + cp.name + " (" + (cp.channel || 1.5) + "s)",
+		shortLabel: "搜尸",
+		icon: "skull",
 		color: "#f0cf88",
 		obj: cp
 	};
-	if (G.shrines) {
-		for (const s of G.shrines) if (!s.used && Math.hypot(h.x - s.x, h.z - s.z) < 3) {
-			const st = SHRINE_TYPES && SHRINE_TYPES[s.kind] || {};
-			const sc = st.hex !== void 0 ? hexCss(st.hex) : "#7cd4ff";
-			return {
-				kind: "shrine",
-				label: "[E] 激活 " + (st.name || "远古祭坛"),
-				color: sc,
-				obj: s
-			};
-		}
+	const bestS = nearestShrine(h, INTERACT_RANGE.shrine);
+	if (bestS) {
+		const st = SHRINE_TYPES && SHRINE_TYPES[bestS.kind] || {};
+		const sc = st.hex !== void 0 ? hexCss(st.hex) : "#7cd4ff";
+		return {
+			kind: "shrine",
+			label: "[E] 激活 " + (st.name || "远古祭坛"),
+			shortLabel: "激活",
+			icon: "shrine",
+			color: sc,
+			obj: bestS
+		};
 	}
-	if (G.loot && G.loot.length) {
-		let best = null, bd = 3.8;
-		for (let i = 0; i < G.loot.length; i++) {
-			const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
-			if (d < bd) {
-				bd = d;
-				best = G.loot[i];
-			}
-		}
-		if (best) {
-			const nm = best.item ? itemDisplayName(best.item) : best.gold ? best.gold + " 金币" : "战利品";
-			const rc = best.item && RARITY[best.item.rarity] ? RARITY[best.item.rarity].color : "#e2b84a";
-			return {
-				kind: "loot",
-				label: "[E] 拾取 " + nm,
-				color: rc,
-				obj: best
-			};
-		}
+	const lootIdx = nearestGroundLootIdx(h, INTERACT_RANGE.loot);
+	if (lootIdx >= 0) {
+		const best = G.loot[lootIdx];
+		const nm = best.item ? itemDisplayName(best.item) : best.gold ? best.gold + " 金币" : "战利品";
+		const rc = best.item && RARITY[best.item.rarity] ? RARITY[best.item.rarity].color : "#e2b84a";
+		return {
+			kind: "loot",
+			label: "[E] 拾取 " + nm,
+			shortLabel: "拾取",
+			icon: "hand",
+			color: rc,
+			obj: best
+		};
 	}
+	const chest = nearestChest(h, INTERACT_RANGE.chest);
+	if (chest) return {
+		kind: "chest",
+		label: "[E] 开启宝箱",
+		shortLabel: "开箱",
+		icon: "hand",
+		color: "#f4c842",
+		obj: chest
+	};
 	return null;
 }
 // src/ui/primitives.js
@@ -38058,14 +38524,17 @@ function drawBuffRow(ctx, cx, y, h) {
 		textC(ctx, b.nm + " " + Math.ceil(b.t) + "s", bx + bw * .5, y + 9, 10.5, b.c, "center", "700");
 	}
 }
-function drawInteractPrompt(ctx, cx, y, touchMode) {
+function drawInteractPrompt(ctx, cx, y, touchMode, maxRightX) {
 	const h = G.hero;
 	const inter = findNearbyInteract();
-	if (!inter || !h || h.skillChoice || U.forgeOpen || U.invOpen || G.phase !== "play") return;
+	if (!inter || !h || h.skillChoice || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.phase !== "play" || G.extracting > 0 || G.channel && G.channel.kind !== "potion") return;
 	const label = touchMode ? inter.label.replace(/^\[E\]\s*/, "点按 · ") : inter.label;
-	const pw = Math.min(300, label.length * 11 + (touchMode ? 44 : 36));
+	const minLeftX = safeInsets()[0] + 8;
+	const maxAvailW = maxRightX !== void 0 && Number.isFinite(maxRightX) ? Math.max(120, maxRightX - minLeftX) : 300;
+	const pw = Math.min(300, maxAvailW, label.length * 11 + (touchMode ? 44 : 36));
 	const ph = touchMode ? 28 : 22;
-	const px = cx - pw * .5;
+	let px = cx - pw * .5;
+	if (maxRightX !== void 0 && Number.isFinite(maxRightX)) px = clamp(px, minLeftX, Math.max(minLeftX, maxRightX - pw));
 	const py = y;
 	const active = isHover(px, py, pw, ph) || (U._btnFlash.interact || 0) > .05;
 	drawGothicPanel(ctx, px, py, pw, ph, {
@@ -38073,7 +38542,7 @@ function drawInteractPrompt(ctx, cx, y, touchMode) {
 		glow: active,
 		noRivets: !touchMode
 	});
-	textC(ctx, label, cx, py + ph * .5, touchMode ? 12.5 : 12, inter.color, "center", "700");
+	textC(ctx, label, px + pw * .5, py + ph * .5, touchMode ? 12.5 : 12, inter.color, "center", "700");
 	addHit(px, py, pw, ph, () => {
 		triggerBtnFlash("interact");
 		tryInteract();
@@ -38280,9 +38749,45 @@ function drawConsole(ctx) {
 		const sx = startX + i * (sockSize + sockGap);
 		const hov = isHover(sx, sockY, sockSize, sockSize);
 		if (i === 0) {
-			drawSocketFrame(ctx, sx, sockY, sockSize, { active: U.lmbDown || hov });
+			const chargeProg = getHeroChargeProgress(h);
+			const charging = !!h.charging;
+			const chargeReady = !!(charging && h.chargeReady);
+			const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+			const lowStam = !!(charging && (h.stats && h.stats.weaponStyle || "melee") === "melee" && (h.stamina || 0) < 35);
+			const pal = getChargePalette(h);
+			const progCol = lowStam ? "#ff7a6a" : chargeReady ? pal.readyCss : pal.css;
+			drawSocketFrame(ctx, sx, sockY, sockSize, {
+				active: U.lmbDown || hov || charging,
+				border: charging ? progCol : void 0
+			});
+			if (charging || burst > 0) {
+				const inner = sockSize - 4;
+				const fh = inner * (charging ? chargeProg : 1);
+				const fy = sockY + 2 + inner - fh;
+				ctx.save();
+				ctx.globalAlpha = charging ? chargeReady ? .36 : .25 : .28 * burst;
+				ctx.fillStyle = progCol;
+				ctx.fillRect(sx + 2, fy, inner, fh);
+				if (charging && chargeProg > .02 && chargeProg < .995) {
+					ctx.globalAlpha = .85;
+					ctx.fillStyle = "#fff5d4";
+					ctx.fillRect(sx + 2, fy, inner, 1.5);
+				}
+				ctx.globalAlpha = .95;
+				ctx.fillStyle = "rgba(6, 5, 10, 0.82)";
+				ctx.fillRect(sx + 2, sockY + sockSize - 5, inner, 3);
+				ctx.fillStyle = progCol;
+				ctx.fillRect(sx + 2, sockY + sockSize - 5, inner * (charging ? chargeProg : 1), 3);
+				if (chargeReady || burst > 0) {
+					ctx.globalAlpha = chargeReady ? .55 + .35 * Math.sin(G.t * 14) : burst * .8;
+					ctx.strokeStyle = progCol;
+					ctx.lineWidth = 2;
+					ctx.strokeRect(sx - 1.5, sockY - 1.5, sockSize + 3, sockSize + 3);
+				}
+				ctx.restore();
+			}
 			drawPxIcon(ctx, "skSword", sx + sockSize * .5, sockY + sockSize * .44, 1.9);
-			pxText(ctx, sLabels[0], sx + sockSize * .5, sockY + sockSize - 9, .85, "#c9b489", "center");
+			pxText(ctx, chargeReady ? "MAX" : charging ? Math.round(chargeProg * 100) + "%" : sLabels[0], sx + sockSize * .5, sockY + sockSize - 9, .85, charging ? progCol : "#c9b489", "center");
 			addHit(sx, sockY, sockSize, sockSize, () => triggerHeroAttack(aimNow.x, aimNow.z), {
 				title: "左键 · 移动 / 轻重击",
 				body: "点击移动或追击目标；短按轻击、长按蓄力重击（破甲破盾），近战命中回复 4 点耐力，Shift+左键原地攻击。"
@@ -38493,6 +38998,35 @@ function drawVirtualJoystick(ctx) {
 	});
 	ctx.restore();
 }
+function drawRingProgress(ctx, cx, cy, r, frac, color, opts) {
+	const o = opts || {};
+	const f = clamp(frac, 0, 1);
+	const lw = o.lineWidth || 3.5;
+	ctx.save();
+	ctx.lineWidth = lw;
+	ctx.strokeStyle = o.trackColor || "rgba(6, 5, 10, 0.78)";
+	ctx.beginPath();
+	ctx.arc(cx, cy, r, 0, TAU);
+	ctx.stroke();
+	if (f > .005) {
+		const startA = -HPI;
+		const endA = startA + f * TAU;
+		ctx.strokeStyle = color;
+		ctx.lineCap = "round";
+		ctx.beginPath();
+		ctx.arc(cx, cy, r, startA, endA);
+		ctx.stroke();
+		if (o.glowTip) {
+			const tx = cx + Math.cos(endA) * r;
+			const ty = cy + Math.sin(endA) * r;
+			ctx.fillStyle = o.tipColor || "#fff6d6";
+			ctx.beginPath();
+			ctx.arc(tx, ty, lw * .65, 0, TAU);
+			ctx.fill();
+		}
+	}
+	ctx.restore();
+}
 function drawMobileConsole(ctx) {
 	const h = G.hero;
 	if (!h) return;
@@ -38503,6 +39037,9 @@ function drawMobileConsole(ctx) {
 	const atkR = compact ? 34 : 38;
 	const arcR = compact ? 88 : 100;
 	const btnR = compact ? 25 : 28;
+	const intR = btnR;
+	const intCX = atkCX - (compact ? 132 : 150);
+	const intCY = atkCY - (compact ? 53 : 60);
 	const orbDia = compact ? 56 : 68;
 	const uSock = compact ? 30 : 34;
 	const uGap = 5;
@@ -38520,7 +39057,7 @@ function drawMobileConsole(ctx) {
 	const leftOrbCX = barX - orbDia * .36;
 	const rightOrbCX = barX + barW + orbDia * .36;
 	drawBuffRow(ctx, cx, barY - 22, h);
-	drawInteractPrompt(ctx, cx, barY - (hasActiveBuffs(h) ? 54 : 34), true);
+	drawInteractPrompt(ctx, cx, barY - (hasActiveBuffs(h) ? 54 : 34), true, intCX - intR - 8);
 	drawGothicPanel(ctx, barX - 8, barY, barW + 16, barH, { cornerSize: 7 });
 	addHit(barX - 8, barY, barW + 16, barH, () => {});
 	addHit(leftOrbCX - orbDia * .5, orbCY - orbDia * .5, orbDia, orbDia, () => {}, null, {
@@ -38622,15 +39159,80 @@ function drawMobileConsole(ctx) {
 	});
 	drawPixelOrb(ctx, "hp", leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
 	drawPixelOrb(ctx, "mp", rightOrbCX, orbCY, orbDia, h.mana, h.maxMana, U._visMana, U.manaDeny > 0);
+	const wStyle = h.stats && h.stats.weaponStyle || "melee";
+	const canChargeStyle = wStyle === "melee" || wStyle === "ranged";
+	const chargeProg = getHeroChargeProgress(h);
+	const charging = !!(h.charging && canChargeStyle);
+	const chargeReady = !!(charging && h.chargeReady);
+	const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+	const lowStam = !!(charging && wStyle === "melee" && (h.stamina || 0) < 35);
+	const holdPre = !charging && canChargeStyle && U._touchAtkDown && h.atk < 0 && !G.channel && h.spinT <= 0 ? clamp((h.atkHoldT || 0) / CHARGE_ENTER_T, 0, 1) : 0;
+	const pal = getChargePalette(h);
+	const progColor = lowStam ? "#ff7a6a" : chargeReady ? pal.readyCss : pal.css;
 	drawRoundSocket(ctx, atkCX, atkCY, atkR, {
-		active: U._touchAtkDown,
-		fillTop: "#33161a",
+		active: U._touchAtkDown || charging,
+		fillTop: chargeReady ? "#4a3114" : charging ? "#3c2116" : "#33161a",
 		fillBot: "#16090c",
-		border: U._touchAtkDown ? "#ffe894" : U.autoAtk ? "#d99e48" : "#a86d34",
+		border: charging ? progColor : U._touchAtkDown ? "#ffe894" : U.autoAtk ? "#d99e48" : "#a86d34",
 		flash: U._btnFlash.atk || 0
 	});
+	if (charging || burst > 0) {
+		ctx.save();
+		ctx.beginPath();
+		ctx.arc(atkCX, atkCY, Math.max(2, atkR - 2), 0, TAU);
+		ctx.clip();
+		const fillH = (atkR - 2) * 2 * (charging ? chargeProg : 1);
+		const fillTopY = atkCY + (atkR - 2) - fillH;
+		ctx.globalAlpha = charging ? chargeReady ? .34 : .24 : .28 * burst;
+		ctx.fillStyle = progColor;
+		ctx.fillRect(atkCX - atkR, fillTopY, atkR * 2, fillH + 2);
+		if (charging && chargeProg > .02 && chargeProg < .995) {
+			ctx.globalAlpha = .85;
+			ctx.fillStyle = "#fff5d4";
+			ctx.fillRect(atkCX - atkR, fillTopY, atkR * 2, 1.5);
+		}
+		if (chargeReady || burst > 0) {
+			ctx.globalAlpha = chargeReady ? .14 + .1 * Math.sin(G.t * 14) : .28 * burst;
+			const rg = ctx.createRadialGradient(atkCX, atkCY, 2, atkCX, atkCY, atkR - 2);
+			rg.addColorStop(0, "#fff4cf");
+			rg.addColorStop(1, progColor);
+			ctx.fillStyle = rg;
+			ctx.fillRect(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2);
+		}
+		ctx.restore();
+	}
+	const ringR = atkR + (compact ? 3.5 : 4);
+	if (charging) drawRingProgress(ctx, atkCX, atkCY, ringR, chargeProg, progColor, {
+		lineWidth: compact ? 4 : 4.6,
+		glowTip: !chargeReady
+	});
+	else if (holdPre > .35) drawRingProgress(ctx, atkCX, atkCY, ringR, holdPre * .15, pal.css, {
+		lineWidth: compact ? 3 : 3.5,
+		trackColor: "rgba(6, 5, 10, 0.35)"
+	});
+	if (chargeReady && !lowStam) {
+		const pulseA = .45 + .45 * Math.sin(G.t * 14);
+		ctx.save();
+		ctx.strokeStyle = progColor;
+		ctx.globalAlpha = pulseA;
+		ctx.lineWidth = 2.2;
+		ctx.beginPath();
+		ctx.arc(atkCX, atkCY, ringR + 3, 0, TAU);
+		ctx.stroke();
+		ctx.restore();
+	}
+	if (burst > 0) {
+		ctx.save();
+		ctx.strokeStyle = pal.readyCss;
+		ctx.globalAlpha = burst * .85;
+		ctx.lineWidth = 2.6;
+		ctx.beginPath();
+		ctx.arc(atkCX, atkCY, atkR + 4 + (1 - burst) * 14, 0, TAU);
+		ctx.stroke();
+		ctx.restore();
+	}
 	drawPxIcon(ctx, "skSword", atkCX, atkCY - 5, compact ? 2.5 : 2.8);
-	textC(ctx, "普攻/蓄", atkCX, atkCY + (compact ? 17 : 19), compact ? 10 : 11, "#f2d89f", "center", "700");
+	textC(ctx, lowStam ? "耐力不足" : chargeReady ? wStyle === "ranged" ? "满弦!" : "重击!" : charging ? "蓄 " + Math.round(chargeProg * 100) + "%" : canChargeStyle ? "普攻/蓄" : "普攻", atkCX, atkCY + (compact ? 17 : 19), compact ? 9.5 : 10.5, charging ? progColor : "#f2d89f", "center", "700");
 	addHit(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2, () => {}, null, {
 		shape: "circle",
 		cx: atkCX,
@@ -38725,10 +39327,121 @@ function drawMobileConsole(ctx) {
 			});
 		}
 	}
+	const ch = G.channel && G.channel.kind !== "potion" ? G.channel : null;
+	const extracting = G.extracting > 0;
+	const inter = !ch && !extracting ? findNearbyInteract() : null;
+	if (ch) {
+		const chCol = ch.kind === "safe" ? "#ff7a48" : "#f2c85b";
+		const chProg = clamp(ch.t / Math.max(.1, ch.dur), 0, 1);
+		drawRoundSocket(ctx, intCX, intCY, intR, {
+			active: true,
+			fillTop: "#332418",
+			fillBot: "#120d0a",
+			border: chCol,
+			flash: U._btnFlash.interact || 0
+		});
+		drawRingProgress(ctx, intCX, intCY, intR + 2.5, chProg, chCol, {
+			lineWidth: compact ? 3.2 : 3.6,
+			glowTip: true
+		});
+		pxText(ctx, Math.max(0, ch.dur - ch.t).toFixed(1), intCX, intCY - 4, 1, "#fff0c8", "center");
+		textC(ctx, ch.kind === "safe" ? "破解" : "搜刮", intCX, intCY + intR - 9, 9.5, chCol, "center", "700");
+		addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+			triggerBtnFlash("interact");
+		}, null, {
+			shape: "circle",
+			cx: intCX,
+			cy: intCY,
+			r: intR,
+			combatCircle: true,
+			pad: 8,
+			flashId: "interact"
+		});
+	} else if (extracting) {
+		const extProg = clamp(1 - G.extracting / currentExtractTime(), 0, 1);
+		drawRoundSocket(ctx, intCX, intCY, intR, {
+			active: true,
+			fillTop: "#163024",
+			fillBot: "#09140f",
+			border: "#5cf0a0",
+			flash: U._btnFlash.interact || 0
+		});
+		drawRingProgress(ctx, intCX, intCY, intR + 2.5, extProg, "#5cf0a0", {
+			lineWidth: compact ? 3.2 : 3.6,
+			glowTip: true
+		});
+		pxText(ctx, G.extracting.toFixed(1), intCX, intCY - 4, 1, "#d8ffea", "center");
+		textC(ctx, "撤离", intCX, intCY + intR - 9, 9.5, "#5cf0a0", "center", "700");
+		addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+			triggerBtnFlash("interact");
+		}, null, {
+			shape: "circle",
+			cx: intCX,
+			cy: intCY,
+			r: intR,
+			combatCircle: true,
+			pad: 8,
+			flashId: "interact"
+		});
+	} else if (inter) {
+		const enabled = !inter.disabled;
+		const pulse = enabled ? .45 + .45 * Math.sin(G.t * 6) : 0;
+		if (enabled) {
+			ctx.save();
+			ctx.strokeStyle = inter.color || "#ffe28a";
+			ctx.globalAlpha = .25 + .45 * pulse;
+			ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.arc(intCX, intCY, intR + 3.5, 0, TAU);
+			ctx.stroke();
+			ctx.restore();
+		}
+		drawRoundSocket(ctx, intCX, intCY, intR, {
+			active: enabled || (U._btnFlash.interact || 0) > 0,
+			fillTop: enabled ? "#2e2418" : "#1b171c",
+			fillBot: "#0e0b10",
+			border: enabled ? inter.color || "#e5b85c" : "#5a4a36",
+			flash: U._btnFlash.interact || 0
+		});
+		drawPxIcon(ctx, inter.icon || "hand", intCX, intCY - 3, compact ? 1.9 : 2.1, enabled ? 1 : .45);
+		textC(ctx, inter.shortLabel || "交互", intCX, intCY + intR - 9, 9.5, enabled ? inter.color || "#f4d182" : "#8f826c", "center", "700");
+		addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+			triggerBtnFlash("interact");
+			tryInteract();
+		}, null, {
+			shape: "circle",
+			cx: intCX,
+			cy: intCY,
+			r: intR,
+			combatCircle: true,
+			pad: 8,
+			flashId: "interact"
+		});
+	} else {
+		drawRoundSocket(ctx, intCX, intCY, intR, {
+			active: (U._btnFlash.interact || 0) > 0,
+			border: "#4a3a26",
+			flash: U._btnFlash.interact || 0
+		});
+		drawPxIcon(ctx, "hand", intCX, intCY - 3, compact ? 1.9 : 2.1, .35);
+		textC(ctx, "交互", intCX, intCY + intR - 9, 9.5, "#7a6f5e", "center", "700");
+		addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+			triggerBtnFlash("interact");
+			if (!tryInteract()) addFloater(h.x, h.y + 1.5, h.z, "附近无可交互目标", "#9a8f7a", .9);
+		}, null, {
+			shape: "circle",
+			cx: intCX,
+			cy: intCY,
+			r: intR,
+			combatCircle: true,
+			pad: 8,
+			flashId: "interact"
+		});
+	}
 	const autoW = compact ? 56 : 64;
 	const autoH = compact ? 21 : 23;
 	const autoX = atkCX - autoW * .5;
-	const autoY = atkCY + atkR + (compact ? 7 : 8);
+	const autoY = atkCY + atkR + (compact ? 8 : 9);
 	drawGothicPanel(ctx, autoX, autoY, autoW, autoH, {
 		border: U.autoAtk ? "#e0b052" : "#4a3a26",
 		glow: U.autoAtk,
@@ -39977,6 +40690,34 @@ function drawWorldOverlays(ctx) {
 			}
 		}
 	}
+	if (G.hero && !G.hero.dead && G.hero.charging && !G.channel) {
+		const hero = G.hero;
+		const hp = proj(hero.x, hero.y + 1.85, hero.z);
+		if (hp && hp.on) {
+			const prog = getHeroChargeProgress(hero);
+			const pal = getChargePalette(hero);
+			const wStyle = hero.stats && hero.stats.weaponStyle || "melee";
+			const col = wStyle === "melee" && (hero.stamina || 0) < 35 ? "#ff7a6a" : hero.chargeReady ? pal.readyCss : pal.css;
+			const bw = 62, bh = 6, rx = hp.x - bw * .5, ry = hp.y - 14;
+			ctx.save();
+			ctx.fillStyle = "rgba(8,6,10,0.88)";
+			ctx.fillRect(rx - 1, ry - 1, 64, 8);
+			ctx.fillStyle = col;
+			ctx.fillRect(rx, ry, bw * prog, bh);
+			ctx.strokeStyle = hero.chargeReady ? pal.readyCss : "#6e522b";
+			ctx.lineWidth = 1;
+			ctx.strokeRect(rx - .5, ry - .5, 63, 7);
+			if (hero.chargeReady) {
+				ctx.globalAlpha = .55 + .35 * Math.sin(G.t * 14);
+				ctx.strokeStyle = col;
+				ctx.lineWidth = 1.5;
+				ctx.strokeRect(rx - 2, ry - 2, 66, 10);
+				ctx.globalAlpha = 1;
+				textC(ctx, wStyle === "ranged" ? "满弦" : "重击", hp.x, ry - 8, 10, col, "center", "700");
+			}
+			ctx.restore();
+		}
+	}
 	if (G.loot) for (let i = 0; i < G.loot.length; i++) {
 		const d = G.loot[i];
 		if (fogExpAt(d.x, d.z) <= .14) continue;
@@ -40123,6 +40864,10 @@ function initInput(resizeFn) {
 	document.addEventListener("mouseleave", () => {
 		U.inside = false;
 		U.lmbDown = false;
+		if (U._mouseHoldAtk) {
+			U._mouseHoldAtk = false;
+			U._touchAtkDown = false;
+		}
 		if (G.hero && G.hero.lmbMode === "attack") G.hero.lmbMode = null;
 	});
 	window.addEventListener("mousedown", (e) => {
@@ -40134,6 +40879,12 @@ function initInput(resizeFn) {
 		U.inside = true;
 		const hit = findHitAt(U.mx, U.my, false);
 		if (hit) {
+			if (hit.opts && hit.opts.flashId) triggerBtnFlash(hit.opts.flashId);
+			if (hit.opts && hit.opts.holdAtk && e.button === 0) {
+				U._touchAtkDown = true;
+				U._mouseHoldAtk = true;
+				if (G.hero) G.hero.lmbMode = "attack";
+			}
 			hit.fn(e.button);
 			return;
 		}
@@ -40147,6 +40898,10 @@ function initInput(resizeFn) {
 	window.addEventListener("mouseup", (e) => {
 		if (e.button === 0) {
 			U.lmbDown = false;
+			if (U._mouseHoldAtk) {
+				U._mouseHoldAtk = false;
+				U._touchAtkDown = false;
+			}
 			if (G.hero) G.hero.lmbMode = null;
 		}
 		if (e.button === 2) U.rmbDown = false;

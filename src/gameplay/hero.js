@@ -1,8 +1,8 @@
-import { PI, TAU, clamp, damp, angDamp, rnd } from '../core/util.js';
+import { PI, TAU, clamp, lerp, damp, angDamp, rnd } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { CONSUMABLES } from '../data/items.js';
-import { FX, fxDust, fxEmbers, fxBolt, fxTimed, addFlame, removeFlame } from '../render/fx.js';
-import { KIT, SPEC, rigHuman } from '../render/rig.js';
+import { FX, lightFlash, fxPart, fxSparks, fxDust, fxEmbers, fxBolt, fxTimed, addFlame, removeFlame } from '../render/fx.js';
+import { KIT, SPEC, RIGOUT, rigHuman } from '../render/rig.js';
 import { G } from './state.js';
 import { surfaceY, resolveMove } from './physics.js';
 import { nextItemUid, recalcHeroStats, consumeBagItem } from './inventory.js';
@@ -13,8 +13,46 @@ import { addFloater } from './combat-text.js';
 
 export const CHARGE_ENTER_T = 0.22; // 按住超过 0.22 秒直接进入蓄力，不先出轻击
 export const CHARGE_FULL_T = 0.60;  // 0.60 秒蓄满释放重击或蓄力箭
+export const CHARGE_BURST_DUR = 0.28; // 蓄满闪光持续时间
 export const STAMINA_REGEN_DELAY = 1.3; // 停止消耗 1.3 秒后开始回耐
 export const STAMINA_REGEN_RATE = 18;   // 每秒回复 18 点耐力
+
+const CHARGE_PALETTES = {
+  fire:  { rgb: [2.4, 1.0, 0.25], readyRgb: [3.4, 1.55, 0.4], tint: [2.1, 1.05, 0.45], css: '#ff9640', readyCss: '#ffe090', hex: 0xff8a30 },
+  storm: { rgb: [0.65, 1.45, 2.7], readyRgb: [1.1, 2.2, 3.6], tint: [0.85, 1.5, 2.3], css: '#68c8ff', readyCss: '#d4f4ff', hex: 0x70d0ff },
+  frost: { rgb: [0.55, 1.7, 2.6], readyRgb: [1.15, 2.5, 3.5], tint: [0.8, 1.7, 2.3], css: '#78e4ff', readyCss: '#e0fbff', hex: 0x80e8ff },
+  phys:  { rgb: [2.2, 1.45, 0.42], readyRgb: [3.4, 2.35, 0.72], tint: [1.9, 1.45, 0.72], css: '#f2b84b', readyCss: '#fff0a8', hex: 0xffd266 },
+};
+
+const WEAPON_BOUNDS = {
+  blade:      { base: [0, 0.08, 0], tip: [0, 0.70, 0], bow: false },
+  sword:      { base: [0, 0.08, 0], tip: [0, 0.67, 0], bow: false },
+  greatsword: { base: [0, 0.12, 0], tip: [0, 1.14, 0], bow: false },
+  khopesh:    { base: [0, 0.11, 0], tip: [0, 0.66, 0.30], bow: false },
+  club:       { base: [0, 0.05, 0], tip: [0, 0.68, 0], bow: false },
+  iceclub:    { base: [0, 0.05, 0], tip: [0, 0.72, 0], bow: false },
+  bow:        { base: [0, -0.34, 0.08], tip: [0, 0.34, 0.08], bow: true },
+  staff:      { base: [0, -0.10, 0], tip: [0, 1.08, 0], bow: false },
+};
+
+const _chargeTint = [1, 1, 1];
+
+export function getHeroChargeProgress(h) {
+  if (!h || !h.charging) return 0;
+  if (h.chargeReady) return 1;
+  return clamp(((h.atkHoldT || 0) - CHARGE_ENTER_T) / Math.max(0.01, CHARGE_FULL_T - CHARGE_ENTER_T), 0, 1);
+}
+
+export function getChargePalette(h) {
+  const st = h && h.stats ? h.stats : null;
+  if (!st) return CHARGE_PALETTES.phys;
+  const pw = st.powers;
+  const hasPow = k => !!(pw && typeof pw.has === 'function' && pw.has(k));
+  if (st.fireDmg > 0.1 || hasPow('ember')) return CHARGE_PALETTES.fire;
+  if (st.shockDmg > 0.1 || hasPow('storm')) return CHARGE_PALETTES.storm;
+  if (st.frostDmg > 0.1 || hasPow('frost') || st.wClass === 'frostmace') return CHARGE_PALETTES.frost;
+  return CHARGE_PALETTES.phys;
+}
 
 // 新号开局和阵亡后的保底装备。
 export function starterGear() {
@@ -53,6 +91,8 @@ export function createHero(x, y, z) {
     potions: 3, maxPotions: 5,
     atk: -1, atkDur: 0.75, atkCharged: false, combo: 1, comboReset: 0, struck: false, atkBuffer: 0,
     atkHoldT: 0, atkHeldPrev: false, charging: false, chargeReady: false, atkAimX: x, atkAimZ: z,
+    chargeBurstT: 0, chargePartAcc: 0, chargeProg: 0, weaponFlash: 0, weaponGlowTint: null,
+    _hasWTip: false, _wTipX: x, _wTipY: y + 1.3, _wTipZ: z,
     moveTarget: null, targetMon: null, lmbMode: null, stuckT: 0,
     stealth: false,
     stillT: 0,
@@ -161,6 +201,7 @@ export function updateHero(dt, input = {}) {
   for (let i = 0; i < 3; i++) h.skillCds[i] = Math.max(0, h.skillCds[i] - dt);
   h.comboReset = Math.max(0, h.comboReset - dt);
   h.atkBuffer = Math.max(0, h.atkBuffer - dt);
+  h.chargeBurstT = Math.max(0, (h.chargeBurstT || 0) - dt);
   h.outOfCombatT += dt;
 
   // V1.3 耐力回复：停止消耗 1.3 秒后每秒回 18
@@ -347,15 +388,59 @@ export function updateHero(dt, input = {}) {
 
     // V1.3 7.5 蓄力重击交互：按住 < 0.22s 松开=轻击；按住 >= 0.22s 直接进入蓄力，0.6s 满松开=重击（绝不先甩轻击破坏背刺！）
     const canCharge = (wStyle === 'melee' || wStyle === 'ranged') && !G.channel && h.spinT <= 0;
+    const wasCharging = !!h.charging;
+    const wasReady = !!h.chargeReady;
     if (holdAtkIntent && canCharge && h.atk < 0) {
       h.atkHoldT = (h.atkHoldT || 0) + dt;
       h.atkAimX = atkX;
       h.atkAimZ = atkZ;
       if (h.atkHoldT >= CHARGE_ENTER_T) {
         h.charging = true;
+        if (!wasCharging) {
+          BUS.emit('sfx', { name: 'charge', x: h.x, z: h.z, gain: 0.42, p: 0.5 });
+        }
         const adx = atkX - h.x, adz = atkZ - h.z;
         if (Math.hypot(adx, adz) > 0.1) h.yaw = angDamp(h.yaw, Math.atan2(adx, adz), 14, dt);
         if (h.atkHoldT >= CHARGE_FULL_T) h.chargeReady = true;
+
+        const prog = getHeroChargeProgress(h);
+        const pal = getChargePalette(h);
+        const col = h.chargeReady ? pal.readyRgb : pal.rgb;
+        const validTip = h._hasWTip && Math.hypot(h._wTipX - h.x, h._wTipZ - h.z) < 3.0;
+        const wx = validTip ? h._wTipX : h.x - Math.cos(h.yaw) * 0.3;
+        const wy = validTip ? h._wTipY : h.y + 1.35;
+        const wz = validTip ? h._wTipZ : h.z + Math.sin(h.yaw) * 0.3;
+
+        if (!wasReady && h.chargeReady) {
+          h.chargeBurstT = CHARGE_BURST_DUR;
+          BUS.emit('sfx', { name: 'clash', x: h.x, z: h.z, gain: 0.42, p: 0.9 });
+          lightFlash(wx, wy, wz, pal.hex, 280, 0.24, 12);
+          fxSparks(wx, wy, wz, 10, 3.2, col[0], col[1], col[2], { size: 0.06, grav: 1.5, life: 0.65 });
+          fxTimed(5, wx, wy, wz, 2.2, 2.2, col[0] * 1.2, col[1] * 1.2, col[2] * 1.2, 1.0, 0.24);
+          fxTimed(4, h.x, h.y + 0.1, h.z, 2.8, 2.8, col[0], col[1], col[2], 0.85, 0.28, { ground: true });
+        }
+
+        h.chargePartAcc = (h.chargePartAcc || 0) + dt * (h.chargeReady ? 26 : 12 + 14 * prog);
+        let spawned = 0;
+        while (h.chargePartAcc >= 1 && spawned < 6) {
+          h.chargePartAcc -= 1;
+          spawned++;
+          const a = rnd() * TAU;
+          const elev = (rnd() - 0.35) * 1.4;
+          const r0 = 0.75 + rnd() * 0.60;
+          const ox = Math.cos(a) * Math.cos(elev) * r0;
+          const oy = Math.sin(elev) * r0 * 0.75;
+          const oz = Math.sin(a) * Math.cos(elev) * r0;
+          const life = 0.22 + rnd() * 0.12;
+          fxPart(
+            wx + ox, wy + oy, wz + oz,
+            -ox / life, -oy / life, -oz / life,
+            life, 0.042 + prog * 0.025,
+            col[0], col[1], col[2],
+            { streak: 1, drag: 0.2 }
+          );
+        }
+        if (h.chargePartAcc > 6) h.chargePartAcc = 0;
       }
     } else if (!holdAtkIntent && h.atkHeldPrev) {
       if (h.atk < 0 && h.spinT <= 0 && !G.channel) {
@@ -370,14 +455,18 @@ export function updateHero(dt, input = {}) {
       h.atkHoldT = 0;
       h.charging = false;
       h.chargeReady = false;
+      h.chargePartAcc = 0;
     } else if (holdAtkIntent && !canCharge && h.atk < 0 && h.spinT <= 0 && !G.channel) {
       // 法杖：按下即可射法术弹
       doSwing(false);
+      h.chargePartAcc = 0;
     } else if (!holdAtkIntent) {
       h.atkHoldT = 0;
       h.charging = false;
       h.chargeReady = false;
+      h.chargePartAcc = 0;
     }
+    if (!h.charging) h.chargePartAcc = 0;
     h.atkHeldPrev = holdAtkIntent;
 
     if (h.atk >= 0) {
@@ -473,20 +562,94 @@ export function updateHero(dt, input = {}) {
 export function drawHero(hoverMon = null) {
   const h = G.hero;
   if (!h || h.dead) return;
+
+  const meshId = (h.equip && h.equip.weapon && h.equip.weapon.mesh) || 'blade';
+  const wb = WEAPON_BOUNDS[meshId] || WEAPON_BOUNDS.blade;
+  h.weaponBaseLocal = wb.base;
+  h.weaponTipLocal = wb.tip;
+  h.isBow = wb.bow;
+
+  const prog = getHeroChargeProgress(h);
+  const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+  const swingGlow = (h.atk >= 0 && h.atkCharged) ? clamp(1 - h.atk / 0.85, 0, 1) : 0;
+  const fp = 0.5 + 0.5 * Math.sin(G.t * 18);
+  const pal = getChargePalette(h);
+  h.chargeProg = prog;
+  h._chargeAnimT = G.t;
+
+  const glowLvl = h.charging
+    ? (0.28 + 0.72 * prog + (h.chargeReady ? 0.35 * fp : 0) + burst * 0.55)
+    : Math.max(swingGlow * 0.85, burst * 0.6);
+  if (glowLvl > 0.02) {
+    h.weaponFlash = Math.min(1.6, glowLvl * 1.15);
+    const baseT = h.weaponTint || [1, 1, 1];
+    const tw = clamp(glowLvl * 0.85, 0, 1);
+    _chargeTint[0] = lerp(baseT[0], pal.tint[0], tw);
+    _chargeTint[1] = lerp(baseT[1], pal.tint[1], tw);
+    _chargeTint[2] = lerp(baseT[2], pal.tint[2], tw);
+    h.weaponGlowTint = _chargeTint;
+    h.lI = 76 + glowLvl * 75;
+    h.lCol = pal.hex;
+  } else {
+    h.weaponFlash = 0;
+    h.weaponGlowTint = null;
+    h.lI = 76;
+    h.lCol = 0xffa654;
+  }
+
   rigHuman(KIT.foot, SPEC.foot, h);
+
+  if (h.weapon) {
+    h._hasWTip = true;
+    if (wb.bow) {
+      h._wTipX = (RIGOUT.base.x + RIGOUT.tip.x) * 0.5;
+      h._wTipY = (RIGOUT.base.y + RIGOUT.tip.y) * 0.5;
+      h._wTipZ = (RIGOUT.base.z + RIGOUT.tip.z) * 0.5;
+    } else {
+      h._wTipX = RIGOUT.tip.x;
+      h._wTipY = RIGOUT.tip.y;
+      h._wTipZ = RIGOUT.tip.z;
+    }
+  } else {
+    h._hasWTip = false;
+  }
+
+  if (h.weapon && (h.charging || swingGlow > 0.05)) {
+    const auraCol = (h.chargeReady || swingGlow > 0.3) ? pal.readyRgb : pal.rgb;
+    const str = h.charging ? (0.38 + 0.62 * prog + (h.chargeReady ? 0.25 * fp : 0)) : swingGlow;
+    const bx = RIGOUT.base.x, by = RIGOUT.base.y, bz = RIGOUT.base.z;
+    const tx = RIGOUT.tip.x, ty = RIGOUT.tip.y, tz = RIGOUT.tip.z;
+    if (FX.segs) {
+      FX.segs.push(bx, by, bz, 0.032 + 0.03 * str, tx, ty, tz, 0.022 + 0.02 * str, auraCol[0] * 1.2, auraCol[1] * 1.2, auraCol[2] * 1.2, 0.65 * str);
+      FX.segs.push(bx, by, bz, 0.085 + 0.05 * str, tx, ty, tz, 0.065 + 0.04 * str, auraCol[0], auraCol[1], auraCol[2], 0.28 * str);
+    }
+    const gMix = wb.bow ? 0.5 : 0.62;
+    const gx = lerp(bx, tx, gMix), gy = lerp(by, ty, gMix), gz = lerp(bz, tz, gMix);
+    const gSz = (0.75 + 0.65 * str + burst * 0.45) * (wb.bow ? 0.85 : 1.0);
+    if (FX.add) {
+      FX.add.push(gx, gy, gz, gSz, gSz, 0, 0, auraCol[0], auraCol[1], auraCol[2], 0.35 * str, 2, 0, 0, 0);
+      if (h.charging || burst > 0) {
+        const starSz = 0.55 + 0.55 * prog + (h.chargeReady ? 0.4 * fp : 0) + burst * 0.65;
+        FX.add.push(h._wTipX, h._wTipY, h._wTipZ, starSz, starSz, G.t * 3.5, 0, auraCol[0] * 1.15, auraCol[1] * 1.15, auraCol[2] * 1.15, 0.6 * str, 5, 1.3, 0.15, 0);
+      }
+    }
+  }
+
   const pulse = 0.8 + 0.2 * Math.sin(G.t * 4);
   if (h.buffs.barrier > 0 && h.buffs.barrierHp > 0) {
     FX.add.push(h.x, h.y + 0.1, h.z, 2.3 * pulse, 2.3 * pulse, 0, 0, 0.55, 1.85, 2.8, 0.85, 4, 0, 0.5, 1);
   } else if (h.buffs.shield > 0) {
     FX.add.push(h.x, h.y + 0.08, h.z, 2.2 * pulse, 2.2 * pulse, 0, 0, 2.4, 2.0, 0.7, 0.85, 4, 0, 0.5, 1);
-  } else if (h.charging) {
-    const cr = h.chargeReady ? 2.8 : 1.7;
-    const cg = h.chargeReady ? 1.8 : 1.2;
-    const cb = h.chargeReady ? 0.35 : 0.6;
-    FX.add.push(h.x, h.y + 0.08, h.z, 1.65 * pulse, 1.65 * pulse, 0, 0, cr, cg, cb, 0.78, 4, 0, 0.5, 1);
-  } else {
+  } else if (!h.charging) {
     const a = h.stealth ? 0.22 : (h.invuln > 0 ? 0.85 : 0.35);
     FX.add.push(h.x, h.y + 0.06, h.z, 1.15, 1.15, 0, 0, h.stealth ? 0.5 : 0.9, h.stealth ? 1.6 : 1.35, 1.9, a, 4, 0, 0.55, 1);
+  }
+  if (h.charging) {
+    const cCol = h.chargeReady ? pal.readyRgb : pal.rgb;
+    const readyPulse = h.chargeReady ? (0.88 + 0.16 * Math.sin(G.t * 14)) : 1.0;
+    const innerR = lerp(0.9, 2.05, prog) * readyPulse;
+    FX.add.push(h.x, h.y + 0.08, h.z, 2.05, 2.05, 0, 0, cCol[0] * 0.65, cCol[1] * 0.65, cCol[2] * 0.65, 0.36, 4, 0, 0.5, 1);
+    FX.add.push(h.x, h.y + 0.09, h.z, innerR, innerR, 0, 0, cCol[0], cCol[1], cCol[2], h.chargeReady ? 0.88 : 0.72, 4, 0, 0.5, 1);
   }
   const glowSz = h.torch ? 3.8 : 2.2;
   FX.add.push(h.x, h.y + 1.0, h.z, glowSz, glowSz, 0, 0, 1.1, 0.72, 0.32, (h.torch ? 0.22 : 0.12) * pulse, 2, 0, 0, 0);

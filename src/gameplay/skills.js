@@ -110,8 +110,13 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
       ox: h.x, oz: h.z, maxRange: range,
       vx: sx * projSpd, vz: sz * projSpd,
       dmg, charged, heavy: charged,
-      life: (range + 8) / projSpd, col: [2.4, 2.1, 1.3], rad: 0.28,
+      life: (range + 8) / projSpd,
+      col: charged ? [3.4, 2.45, 0.75] : [2.4, 2.1, 1.3],
+      rad: charged ? 0.36 : 0.28,
     });
+    if (charged) {
+      fxSparks(h.x + sx * 0.65, h.y + 1.0, h.z + sz * 0.65, 8, 3.8, 3.2, 2.3, 0.7, { size: 0.055, grav: 2, life: 0.45 });
+    }
     h.atkDur = (wDef.interval || 0.75) / Math.max(0.4, spdMul);
     h.atk = 0;
     h.struck = true; // 投射物已发出，不触发近战挥砍
@@ -174,6 +179,8 @@ export function triggerHeroDodge(dirX, dirZ) {
   h.charging = false;
   h.chargeReady = false;
   h.atkHoldT = 0;
+  h.chargeBurstT = 0;
+  h.chargePartAcc = 0;
   if (G.channel) cancelChannel(true, true);
 
   let dx = dirX, dz = dirZ;
@@ -235,7 +242,7 @@ export function castSkillSlot(slotIdx, aimX, aimZ) {
 
   h.skillCds[slotIdx] = calcSkillCooldown(def, rank, h.stats.cdr || 1);
   h.outOfCombatT = 0;
-  h.charging = false; h.chargeReady = false; h.atkHoldT = 0;
+  h.charging = false; h.chargeReady = false; h.atkHoldT = 0; h.chargeBurstT = 0; h.chargePartAcc = 0;
   BUS.emit('noise', { x: h.x, z: h.z, r: def.noise || 18, kind: 'skill' });
 
   const dx = aimX - h.x, dz = aimZ - h.z;

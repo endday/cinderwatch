@@ -9,6 +9,7 @@ import { raidLeft, formatClock } from '../gameplay/raid.js';
 import { calcRaidLootValue, countBagConsumable } from '../gameplay/inventory.js';
 import { currentQuest, questLiveProgress } from '../gameplay/quests.js';
 import { addFloater } from '../gameplay/combat-text.js';
+import { CHARGE_BURST_DUR, getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
 import { triggerHeroAttack, triggerHeroDodge, useHealthPotion, useTorch } from '../gameplay/skills.js';
 import {
   U, ROMAN, safeInsets, isCompact, triggerBtnFlash,
@@ -39,19 +40,25 @@ export function drawBuffRow(ctx, cx, y, h) {
   }
 }
 
-export function drawInteractPrompt(ctx, cx, y, touchMode) {
+export function drawInteractPrompt(ctx, cx, y, touchMode, maxRightX) {
   const h = G.hero;
   const inter = findNearbyInteract();
-  if (!inter || !h || h.skillChoice || U.forgeOpen || U.invOpen || G.phase !== 'play') return;
+  if (!inter || !h || h.skillChoice || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.phase !== 'play' || G.extracting > 0 || (G.channel && G.channel.kind !== 'potion')) return;
   const label = touchMode ? inter.label.replace(/^\[E\]\s*/, '点按 · ') : inter.label;
-  const pw = Math.min(300, label.length * 11 + (touchMode ? 44 : 36));
+  const sf = safeInsets();
+  const minLeftX = sf[0] + 8;
+  const maxAvailW = (maxRightX !== undefined && Number.isFinite(maxRightX)) ? Math.max(120, maxRightX - minLeftX) : 300;
+  const pw = Math.min(300, maxAvailW, label.length * 11 + (touchMode ? 44 : 36));
   const ph = touchMode ? 28 : 22;
-  const px = cx - pw * 0.5;
+  let px = cx - pw * 0.5;
+  if (maxRightX !== undefined && Number.isFinite(maxRightX)) {
+    px = clamp(px, minLeftX, Math.max(minLeftX, maxRightX - pw));
+  }
   const py = y;
   const hov = isHover(px, py, pw, ph);
   const active = hov || (U._btnFlash.interact || 0) > 0.05;
   drawGothicPanel(ctx, px, py, pw, ph, { border: active ? '#ffe28a' : inter.color, glow: active, noRivets: !touchMode });
-  textC(ctx, label, cx, py + ph * 0.5, touchMode ? 12.5 : 12, inter.color, 'center', '700');
+  textC(ctx, label, px + pw * 0.5, py + ph * 0.5, touchMode ? 12.5 : 12, inter.color, 'center', '700');
   addHit(px, py, pw, ph, () => {
     triggerBtnFlash('interact');
     tryInteract();
@@ -261,9 +268,47 @@ export function drawConsole(ctx) {
     const hov = isHover(sx, sockY, sockSize, sockSize);
 
     if (i === 0) {
-      drawSocketFrame(ctx, sx, sockY, sockSize, { active: U.lmbDown || hov });
+      const chargeProg = getHeroChargeProgress(h);
+      const charging = !!h.charging;
+      const chargeReady = !!(charging && h.chargeReady);
+      const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+      const lowStam = !!(charging && ((h.stats && h.stats.weaponStyle) || 'melee') === 'melee' && (h.stamina || 0) < 35);
+      const pal = getChargePalette(h);
+      const progCol = lowStam ? '#ff7a6a' : (chargeReady ? pal.readyCss : pal.css);
+
+      drawSocketFrame(ctx, sx, sockY, sockSize, {
+        active: U.lmbDown || hov || charging,
+        border: charging ? progCol : undefined,
+      });
+      if (charging || burst > 0) {
+        const inner = sockSize - 4;
+        const fh = inner * (charging ? chargeProg : 1);
+        const fy = sockY + 2 + inner - fh;
+        ctx.save();
+        ctx.globalAlpha = charging ? (chargeReady ? 0.36 : 0.25) : 0.28 * burst;
+        ctx.fillStyle = progCol;
+        ctx.fillRect(sx + 2, fy, inner, fh);
+        if (charging && chargeProg > 0.02 && chargeProg < 0.995) {
+          ctx.globalAlpha = 0.85;
+          ctx.fillStyle = '#fff5d4';
+          ctx.fillRect(sx + 2, fy, inner, 1.5);
+        }
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = 'rgba(6, 5, 10, 0.82)';
+        ctx.fillRect(sx + 2, sockY + sockSize - 5, inner, 3);
+        ctx.fillStyle = progCol;
+        ctx.fillRect(sx + 2, sockY + sockSize - 5, inner * (charging ? chargeProg : 1), 3);
+        if (chargeReady || burst > 0) {
+          ctx.globalAlpha = chargeReady ? (0.55 + 0.35 * Math.sin(G.t * 14)) : burst * 0.8;
+          ctx.strokeStyle = progCol;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(sx - 1.5, sockY - 1.5, sockSize + 3, sockSize + 3);
+        }
+        ctx.restore();
+      }
       drawPxIcon(ctx, 'skSword', sx + sockSize * 0.5, sockY + sockSize * 0.44, 1.9);
-      pxText(ctx, sLabels[0], sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, '#c9b489', 'center');
+      const lmbTxt = chargeReady ? 'MAX' : (charging ? (Math.round(chargeProg * 100) + '%') : sLabels[0]);
+      pxText(ctx, lmbTxt, sx + sockSize * 0.5, sockY + sockSize - 9, 0.85, charging ? progCol : '#c9b489', 'center');
       addHit(sx, sockY, sockSize, sockSize, () => triggerHeroAttack(aimNow.x, aimNow.z), {
         title: '左键 · 移动 / 轻重击',
         body: '点击移动或追击目标；短按轻击、长按蓄力重击（破甲破盾），近战命中回复 4 点耐力，Shift+左键原地攻击。',

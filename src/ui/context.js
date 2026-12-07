@@ -67,6 +67,7 @@ export const U = {
   },
   _atkTouchId: null,
   _touchAtkDown: false,
+  _mouseHoldAtk: false,
   _btnFlash: {},
   _topLeftMaxX: 250,
   _topRightMinX: 1000,
@@ -131,6 +132,7 @@ export function clearActiveTouchControls() {
   U._joy.moved = false;
   U._atkTouchId = null;
   U._touchAtkDown = false;
+  U._mouseHoldAtk = false;
 }
 
 export function hexCss(h) {
@@ -457,9 +459,20 @@ export function castSlotWithFeedback(slotIdx) {
   castSkillSlot(slotIdx, aim.x, aim.z);
 }
 
+export const INTERACT_RANGE = {
+  rift: 3.8,
+  forge: 3.8,
+  station: 3.4,
+  container: 3.0,
+  corpse: 3.0,
+  shrine: 3.0,
+  loot: 4.6,
+  chest: 2.8,
+};
+
 // 离英雄最近、可以按 E 的裂隙：出生点的门，或者局内的撤离点。
-export function nearRift(h) {
-  let best = null, bd = 3.8;
+export function nearRift(h, r = INTERACT_RANGE.rift) {
+  let best = null, bd = r;
   if (G.portal) {
     const d = Math.hypot(h.x - G.portal.x, h.z - G.portal.z);
     if (d < bd) { bd = d; best = { kind: 'portal' }; }
@@ -474,7 +487,7 @@ export function nearRift(h) {
 }
 
 // 离英雄最近的功能点（仓库、悬赏板、升级台）。
-export function nearStation(h, r = 3.2) {
+export function nearStation(h, r = INTERACT_RANGE.station) {
   let best = null, bd = r;
   for (const s of G.stations) {
     if (!s || !s.alive) continue;
@@ -483,6 +496,41 @@ export function nearStation(h, r = 3.2) {
   }
   return best;
 }
+
+function nearestShrine(h, range = INTERACT_RANGE.shrine) {
+  if (!G.shrines) return null;
+  let best = null, bd = range;
+  for (const s of G.shrines) {
+    if (!s || s.used) continue;
+    const d = Math.hypot(h.x - s.x, h.z - s.z);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+
+function nearestGroundLootIdx(h, range = INTERACT_RANGE.loot) {
+  if (!G.loot || !G.loot.length) return -1;
+  let bestIdx = -1, bd = range;
+  for (let i = 0; i < G.loot.length; i++) {
+    const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
+    if (d < bd) { bd = d; bestIdx = i; }
+  }
+  return bestIdx;
+}
+
+function nearestChest(h, range = INTERACT_RANGE.chest) {
+  if (!G.chests) return null;
+  let best = null, bd = range;
+  for (const c of G.chests) {
+    if (!c || c.broken) continue;
+    const d = Math.hypot(h.x - c.x, h.z - c.z);
+    if (d < bd) { bd = d; best = c; }
+  }
+  return best;
+}
+
+const STATION_ICONS = { campDepot: 'bag', campBoard: 'banner', campAltar: 'shrine' };
+const STATION_SHORT = { campDepot: '仓库', campBoard: '悬赏', campAltar: '升级' };
 
 // 在一件东西上右键：在鼠标处弹出它能做的操作。触屏没有右键，用详情区里的按钮。
 export function openItemMenu(target) {
@@ -502,7 +550,7 @@ export function tryInteract() {
   if (G.extracting > 0) return false;
   const inRaid = G.scene === 'raid';
   // 裂隙：弹菜单选撤离还是深入
-  const rift = nearRift(h);
+  const rift = nearRift(h, INTERACT_RANGE.rift);
   if (rift) {
     U.riftSel = rift;
     U.invOpen = false;
@@ -512,7 +560,7 @@ export function tryInteract() {
     return true;
   }
   // 半径比建筑门前的使用点（3.5 米）远一点，站在使用点上就能按到
-  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) {
+  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < INTERACT_RANGE.forge) {
     if (inRaid) {
       addFloater(h.x, h.y + 1.7, h.z, '铁砧只能在营地使用', '#cbb892', 1.0);
       return true;
@@ -523,7 +571,7 @@ export function tryInteract() {
   }
   // 营地里：走到功能点跟前，打开它对应的面板；圣坛、宝箱、容器和掉落物都是局内的
   if (!inRaid) {
-    const st = nearStation(h);
+    const st = nearStation(h, INTERACT_RANGE.station);
     if (!st) return false;
     U.campTab = CAMP_STATIONS[st.kind].tab;
     U.campSel = null;
@@ -534,34 +582,18 @@ export function tryInteract() {
     BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
     return true;
   }
-  const box = nearestContainer(h, 2.6);
+  const box = nearestContainer(h, INTERACT_RANGE.container);
   if (box) return beginOpenContainer(box);
-  const cp = nearestCorpse(h, 2.6);
+  const cp = nearestCorpse(h, INTERACT_RANGE.corpse);
   if (cp) return beginLootCorpse(cp);
-  if (G.shrines) {
-    let bestS = null, bestD = 2.8;
-    for (const s of G.shrines) {
-      if (s.used) continue;
-      const d = Math.hypot(h.x - s.x, h.z - s.z);
-      if (d < bestD) { bestD = d; bestS = s; }
-    }
-    if (bestS) { activateShrine(bestS); return true; }
-  }
-  if (G.loot && G.loot.length) {
-    let bestIdx = -1, bestD = 4.6;
-    for (let i = 0; i < G.loot.length; i++) {
-      const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
-      if (d < bestD) { bestD = d; bestIdx = i; }
-    }
-    if (bestIdx >= 0) { pickupGroundLoot(bestIdx); return true; }
-  }
-  if (G.chests) {
-    for (const c of G.chests) {
-      if (!c.broken && Math.hypot(h.x - c.x, h.z - c.z) < 2.6) {
-        breakChestsAround(h.x, h.z, 2.8);
-        return true;
-      }
-    }
+  const bestS = nearestShrine(h, INTERACT_RANGE.shrine);
+  if (bestS) { activateShrine(bestS); return true; }
+  const lootIdx = nearestGroundLootIdx(h, INTERACT_RANGE.loot);
+  if (lootIdx >= 0) { pickupGroundLoot(lootIdx); return true; }
+  const chest = nearestChest(h, INTERACT_RANGE.chest);
+  if (chest) {
+    breakChestsAround(h.x, h.z, INTERACT_RANGE.chest);
+    return true;
   }
   return false;
 }
@@ -570,49 +602,78 @@ export function findNearbyInteract() {
   const h = G.hero;
   if (!h || h.dead || G.phase !== 'play') return null;
   const inRaid = G.scene === 'raid';
-  const rift = nearRift(h);
+  const rift = nearRift(h, INTERACT_RANGE.rift);
   if (rift) {
-    if (!inRaid) return { kind: 'rift', label: '[E] 出发门 · 进入裂隙', color: '#8ff2dc', obj: G.portal };
+    const obj = rift.kind === 'exit' ? G.exits[rift.idx] : G.portal;
+    if (!inRaid) return { kind: 'rift', label: '[E] 出发门 · 进入裂隙', shortLabel: '出发', icon: 'shrine', color: '#8ff2dc', obj };
     const opt = riftOptions(rift);
     const tag = opt && opt.canDeep ? ' · 撤离 / 深入' : (opt && !opt.canExtract ? ' · 需要裂隙钥匙' : ' · 撤离');
-    return { kind: 'rift', label: '[E] ' + (opt ? opt.name : '裂隙') + tag, color: '#6ee7ff', obj: G.portal };
+    const shortLabel = opt && opt.canDeep ? '裂隙' : (opt && !opt.canExtract ? '需钥匙' : '撤离');
+    return { kind: 'rift', label: '[E] ' + (opt ? opt.name : '裂隙') + tag, shortLabel, icon: 'shrine', color: '#6ee7ff', obj };
   }
-  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < 3.8) {
-    return { kind: 'forge', label: inRaid ? '灰烬铁砧 · 回营地才能用' : '[E] 灰烬铁砧 · 赌博 / 强化', color: '#ffae47', obj: G.forge };
+  if (G.forge && Math.hypot(h.x - G.forge.x, h.z - G.forge.z) < INTERACT_RANGE.forge) {
+    return {
+      kind: 'forge',
+      label: inRaid ? '灰烬铁砧 · 回营地才能用' : '[E] 灰烬铁砧 · 赌博 / 强化',
+      shortLabel: '铁砧',
+      icon: 'forge',
+      color: '#ffae47',
+      obj: G.forge,
+      disabled: inRaid,
+    };
   }
   if (!inRaid) {
-    const st = nearStation(h, 3.4);
+    const st = nearStation(h, INTERACT_RANGE.station);
     if (!st) return null;
     const def = CAMP_STATIONS[st.kind];
-    return { kind: 'station', label: '[E] ' + def.name + ' · ' + def.label, color: def.color, obj: st };
+    return {
+      kind: 'station',
+      label: '[E] ' + def.name + ' · ' + def.label,
+      shortLabel: STATION_SHORT[st.kind] || '交互',
+      icon: STATION_ICONS[st.kind] || 'hand',
+      color: def.color,
+      obj: st,
+    };
   }
-  const box = nearestContainer(h, 3.0);
+  const box = nearestContainer(h, INTERACT_RANGE.container);
   if (box) {
     const def = CONTAINERS[box.kind] || CONTAINERS.crate;
-    return { kind: 'container', label: '[E] ' + (box.kind === 'safe' ? '破解 ' : '搜刮 ') + (box.customName || def.name) + ' (' + (def.channel || 1.2) + 's)', color: box.kind === 'safe' ? '#ff7a48' : '#e6c07a', obj: box };
+    return {
+      kind: 'container',
+      label: '[E] ' + (box.kind === 'safe' ? '破解 ' : '搜刮 ') + (box.customName || def.name) + ' (' + (def.channel || 1.2) + 's)',
+      shortLabel: box.kind === 'safe' ? '破解' : '搜刮',
+      icon: box.kind === 'safe' ? 'hand' : 'bag',
+      color: box.kind === 'safe' ? '#ff7a48' : '#e6c07a',
+      obj: box,
+    };
   }
-  const cp = nearestCorpse(h, 3.0);
-  if (cp) return { kind: 'corpse', label: '[E] 搜刮 ' + cp.name + ' (' + (cp.channel || 1.5) + 's)', color: '#f0cf88', obj: cp };
-  if (G.shrines) {
-    for (const s of G.shrines) {
-      if (!s.used && Math.hypot(h.x - s.x, h.z - s.z) < 3.0) {
-        const st = (SHRINE_TYPES && SHRINE_TYPES[s.kind]) || {};
-        const sc = st.hex !== undefined ? hexCss(st.hex) : '#7cd4ff';
-        return { kind: 'shrine', label: '[E] 激活 ' + (st.name || '远古祭坛'), color: sc, obj: s };
-      }
-    }
+  const cp = nearestCorpse(h, INTERACT_RANGE.corpse);
+  if (cp) {
+    return {
+      kind: 'corpse',
+      label: '[E] 搜刮 ' + cp.name + ' (' + (cp.channel || 1.5) + 's)',
+      shortLabel: '搜尸',
+      icon: 'skull',
+      color: '#f0cf88',
+      obj: cp,
+    };
   }
-  if (G.loot && G.loot.length) {
-    let best = null, bd = 3.8;
-    for (let i = 0; i < G.loot.length; i++) {
-      const d = Math.hypot(h.x - G.loot[i].x, h.z - G.loot[i].z);
-      if (d < bd) { bd = d; best = G.loot[i]; }
-    }
-    if (best) {
-      const nm = best.item ? itemDisplayName(best.item) : (best.gold ? best.gold + ' 金币' : '战利品');
-      const rc = best.item && RARITY[best.item.rarity] ? RARITY[best.item.rarity].color : '#e2b84a';
-      return { kind: 'loot', label: '[E] 拾取 ' + nm, color: rc, obj: best };
-    }
+  const bestS = nearestShrine(h, INTERACT_RANGE.shrine);
+  if (bestS) {
+    const st = (SHRINE_TYPES && SHRINE_TYPES[bestS.kind]) || {};
+    const sc = st.hex !== undefined ? hexCss(st.hex) : '#7cd4ff';
+    return { kind: 'shrine', label: '[E] 激活 ' + (st.name || '远古祭坛'), shortLabel: '激活', icon: 'shrine', color: sc, obj: bestS };
+  }
+  const lootIdx = nearestGroundLootIdx(h, INTERACT_RANGE.loot);
+  if (lootIdx >= 0) {
+    const best = G.loot[lootIdx];
+    const nm = best.item ? itemDisplayName(best.item) : (best.gold ? best.gold + ' 金币' : '战利品');
+    const rc = best.item && RARITY[best.item.rarity] ? RARITY[best.item.rarity].color : '#e2b84a';
+    return { kind: 'loot', label: '[E] 拾取 ' + nm, shortLabel: '拾取', icon: 'hand', color: rc, obj: best };
+  }
+  const chest = nearestChest(h, INTERACT_RANGE.chest);
+  if (chest) {
+    return { kind: 'chest', label: '[E] 开启宝箱', shortLabel: '开箱', icon: 'hand', color: '#f4c842', obj: chest };
   }
   return null;
 }

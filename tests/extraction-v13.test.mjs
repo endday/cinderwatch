@@ -17,7 +17,7 @@ import { genRaidLayout } from '../src/world/layout.js';
 import { buildBoard } from '../src/world/terrain.js';
 
 import { G, CAMP } from '../src/gameplay/state.js';
-import { createHero, updateHero, cancelChannel, CHARGE_ENTER_T, CHARGE_FULL_T, STAMINA_REGEN_DELAY } from '../src/gameplay/hero.js';
+import { createHero, updateHero, cancelChannel, CHARGE_ENTER_T, CHARGE_FULL_T, CHARGE_BURST_DUR, STAMINA_REGEN_DELAY, getHeroChargeProgress, getChargePalette } from '../src/gameplay/hero.js';
 import {
   recalcHeroStats, rollItem, rollJunk, rollConsumable, rollSkillBook, rollBossCore,
   addConsumableToBag, countBagConsumable, consumeBagItem,
@@ -34,8 +34,10 @@ import { beginOpenContainer, beginLootCorpse } from '../src/gameplay/containers.
 import { updateRaid, beginExtract, EXTRACT_TIME, RAID_LIMIT, STORM_WARN_TIME } from '../src/gameplay/raid.js';
 import { currentQuest, checkCampQuest } from '../src/gameplay/quests.js';
 import { newCampState, ensureStarterKit, learnSkill, equipSkillToSlot, settleRaid, awardPioneerXp, loadCamp, CAMP_SAVE_VERSION } from '../src/gameplay/camp.js';
-import { clearFX } from '../src/render/fx.js';
+import { FX, clearFX } from '../src/render/fx.js';
 import { clearFloaters } from '../src/gameplay/combat-text.js';
+import { U, INTERACT_RANGE, findNearbyInteract, tryInteract } from '../src/ui/context.js';
+import { drawMobileConsole } from '../src/ui/hud-mobile.js';
 
 function makeTestHero(x = 0, z = 0) {
   const h = createHero(x, 0, z);
@@ -532,4 +534,342 @@ test('V1.3 pioneer level: 等级不加任何战斗白字属性，1~10 级只提�
     assert.equal(CAMP.gold, 0);
     assert.equal(CAMP.version, CAMP_SAVE_VERSION);
   });
+});
+
+test('V1.3 interact: findNearbyInteract 与 tryInteract 范围和优先级完全一致', () => {
+  withCleanRaidState(() => {
+    const prevExtras = {
+      portal: G.portal, forge: G.forge, stations: G.stations, shrines: G.shrines, chests: G.chests,
+      invOpen: U.invOpen, forgeOpen: U.forgeOpen, worldMapOpen: U.worldMapOpen, campTab: U.campTab, riftSel: U.riftSel,
+    };
+    try {
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      G.portal = null;
+      G.forge = null;
+      G.stations = [];
+      G.shrines = [];
+      G.chests = [];
+
+      // 1. 营地功能点与铁砧
+      G.scene = 'camp';
+      G.stations = [{ kind: 'campBoard', x: 2.0, y: 0, z: 0, alive: true }];
+      let inter = findNearbyInteract();
+      assert.equal(inter.kind, 'station');
+      assert.equal(inter.shortLabel, '悬赏');
+      assert.equal(tryInteract(), true);
+      assert.equal(U.campTab, 'bounty');
+      U.campTab = null;
+
+      G.forge = { x: 1.5, y: 0, z: 0, alive: true };
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'forge');
+      assert.equal(inter.disabled, false);
+      assert.equal(tryInteract(), true);
+      assert.equal(U.forgeOpen, true);
+      U.forgeOpen = false;
+
+      // 2. 局内铁砧禁用提示，裂隙/野外撤离点返回准确 obj
+      G.scene = 'raid';
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'forge');
+      assert.equal(inter.disabled, true);
+      clearFloaters();
+      assert.equal(tryInteract(), true);
+      assert.ok(G.floaters.some(f => f.text.includes('营地')));
+
+      G.forge = null;
+      G.exits = [{ x: 2.2, y: 0, z: 0, kind: 'boss', need: null, alive: true }];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'rift');
+      assert.equal(inter.obj, G.exits[0]);
+      assert.equal(tryInteract(), true);
+      assert.deepEqual(U.riftSel, { kind: 'exit', idx: 0 });
+      U.riftSel = null;
+      G.exits = [];
+
+      // 3. 容器 2.8m（验证之前 2.6 vs 3.0 范围不一致 bug 已修复）
+      const box = { kind: 'crate', x: 2.8, y: 0, z: 0, opened: false, _savedProg: 0 };
+      G.containers = [box];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'container');
+      assert.equal(inter.obj, box);
+      assert.equal(tryInteract(), true);
+      assert.ok(G.channel && G.channel.target === box);
+      G.channel = null;
+      G.containers = [];
+
+      // 4. 遗骸 2.8m
+      const cp = { x: 2.8, y: 0, z: 0, role: 'elite', name: '精英骨王的遗骸', channel: 1.5, looted: false };
+      G.corpses = [cp];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'corpse');
+      assert.equal(tryInteract(), true);
+      assert.ok(G.channel && G.channel.target === cp);
+      G.channel = null;
+      G.corpses = [];
+
+      // 5. 祭坛选择最近的一个
+      const farS = { kind: 'frenzy', x: 2.5, y: 0, z: 0, used: false };
+      const nearS = { kind: 'well', x: 1.2, y: 0, z: 0, used: false };
+      G.shrines = [farS, nearS];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'shrine');
+      assert.equal(inter.obj, nearS);
+      assert.equal(tryInteract(), true);
+      assert.equal(nearS.used, true);
+      assert.equal(farS.used, false);
+      G.shrines = [];
+
+      // 6. 掉落物在 4.2m 内可发现并拾取（与 INTERACT_RANGE.loot = 4.6 一致）
+      const dropItem = rollJunk('ore');
+      G.loot = [{ item: dropItem, x: 4.2, y: 0, z: 0, alive: true }];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'loot');
+      assert.equal(inter.shortLabel, '拾取');
+      assert.equal(tryInteract(), true);
+      assert.equal(G.loot.length, 0);
+      assert.ok(h.bag.includes(dropItem));
+
+      // 7. 可破坏木箱（之前 findNearbyInteract 缺失）
+      const ch = { x: 2.5, y: 0, z: 0, broken: false };
+      G.chests = [ch];
+      inter = findNearbyInteract();
+      assert.equal(inter.kind, 'chest');
+      assert.equal(inter.shortLabel, '开箱');
+      assert.equal(tryInteract(), true);
+      assert.equal(ch.broken, true);
+      assert.ok(INTERACT_RANGE.loot === 4.6 && INTERACT_RANGE.container === 3.0);
+    } finally {
+      G.portal = prevExtras.portal;
+      G.forge = prevExtras.forge;
+      G.stations = prevExtras.stations;
+      G.shrines = prevExtras.shrines;
+      G.chests = prevExtras.chests;
+      U.invOpen = prevExtras.invOpen;
+      U.forgeOpen = prevExtras.forgeOpen;
+      U.worldMapOpen = prevExtras.worldMapOpen;
+      U.campTab = prevExtras.campTab;
+      U.riftSel = prevExtras.riftSel;
+    }
+  });
+});
+
+test('V1.3 charge FX: 蓄力进度、元素配色、音效与满蓄爆发特效及中断清理', () => {
+  withCleanRaidState(() => {
+    const B = buildBoard(21, 0, {}, 'raid_fixed', { mapId: 'ashen_edge' });
+    B.occluders = [];
+    G.B = B;
+    const h = makeTestHero(0, 0);
+    G.hero = h;
+
+    // 1. 元素配色判定
+    h.stats.fireDmg = 0; h.stats.shockDmg = 0; h.stats.frostDmg = 0; h.stats.wClass = 'sword'; h.stats.powers = new Set();
+    assert.equal(getChargePalette(h).css, '#f2b84b');
+    h.stats.fireDmg = 0.25;
+    assert.equal(getChargePalette(h).css, '#ff9640');
+    h.stats.fireDmg = 0; h.stats.shockDmg = 0.25;
+    assert.equal(getChargePalette(h).css, '#68c8ff');
+    h.stats.shockDmg = 0; h.stats.frostDmg = 0.25;
+    assert.equal(getChargePalette(h).css, '#78e4ff');
+    h.stats.frostDmg = 0;
+
+    // 2. 进度计算 + 音效 + 满蓄爆发 + 粒子上限安全
+    const sfxSeen = [];
+    const onSfx = e => { if (e) sfxSeen.push(e.name); };
+    BUS.on('sfx', onSfx);
+    try {
+      const holdInput = { moveX: 0, moveZ: 0, holdLmb: true, standAttack: true, aimX: 0, aimZ: 3, stealth: false };
+      assert.equal(getHeroChargeProgress(h), 0);
+      updateHero(0.10, holdInput);
+      assert.equal(h.charging, false);
+      assert.equal(getHeroChargeProgress(h), 0);
+
+      updateHero(CHARGE_ENTER_T - 0.10, holdInput);
+      assert.equal(h.charging, true);
+      assert.ok(sfxSeen.includes('charge'), '进入蓄力应触发 charge 音效');
+      assert.ok(getHeroChargeProgress(h) >= 0 && getHeroChargeProgress(h) < 0.1);
+
+      const midDt = (CHARGE_FULL_T - CHARGE_ENTER_T) * 0.5;
+      updateHero(midDt, holdInput);
+      const midProg = getHeroChargeProgress(h);
+      assert.ok(midProg > 0.45 && midProg < 0.55, `半程蓄力进度应约 0.5，实得 ${midProg}`);
+
+      FX.timed.length = 0;
+      FX.parts.length = 0;
+      updateHero(midDt + 0.02, holdInput);
+      assert.equal(h.chargeReady, true);
+      assert.equal(getHeroChargeProgress(h), 1);
+      assert.ok(Math.abs(h.chargeBurstT - CHARGE_BURST_DUR) < 1e-6);
+      assert.ok(sfxSeen.includes('clash'), '蓄满瞬间应触发 clash 提示音');
+      assert.ok(FX.timed.length >= 2, '蓄满应生成光环/星芒计时特效');
+      assert.ok(FX.parts.length >= 10, '蓄满应生成火星与聚能粒子');
+
+      // 大 dt 下每帧聚集粒子不超过 6 个（避免失帧卡顿）
+      FX.parts.length = 0;
+      updateHero(2.0, holdInput);
+      assert.ok(FX.parts.length <= 6, `大 dt 下聚能粒子应限制 <= 6，实得 ${FX.parts.length}`);
+
+      // 受击打断清理全部蓄力状态
+      h.invuln = 0;
+      hitHero(10, 0, 0);
+      assert.equal(h.charging, false);
+      assert.equal(h.chargeReady, false);
+      assert.equal(h.chargeBurstT, 0);
+      assert.equal(h.chargePartAcc, 0);
+      assert.equal(getHeroChargeProgress(h), 0);
+
+      // 翻滚打断清理全部蓄力状态
+      h.atkHoldT = CHARGE_FULL_T; h.charging = true; h.chargeReady = true; h.chargeBurstT = 0.2; h.stamina = 100; h.dodgeCd = 0;
+      assert.equal(triggerHeroDodge(1, 0), true);
+      assert.equal(h.charging, false);
+      assert.equal(h.chargeReady, false);
+      assert.equal(h.chargeBurstT, 0);
+      assert.equal(h.chargePartAcc, 0);
+    } finally {
+      BUS.off('sfx', onSfx);
+    }
+  });
+});
+
+test('V1.3 mobile HUD: 独立交互按钮与普攻蓄力进度圆环布局无遮挡且读条正常', () => {
+  const prevDocument = globalThis.document;
+  const prevState = {
+    W: U.W, H: U.H, hits: U._hits.slice(), _isTouch: U._isTouch, _touchAtkDown: U._touchAtkDown,
+    portal: G.portal, forge: G.forge, stations: G.stations, shrines: G.shrines, chests: G.chests,
+  };
+
+  const makeMockCtx = () => {
+    const arcCalls = [];
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {},
+      fillRect() {}, strokeRect() {}, drawImage() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {},
+      arc(cx, cy, r, start, end) { arcCalls.push({ cx, cy, r, start, end }); },
+      fillText(str, x, y) { textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, arcCalls, textCalls };
+  };
+
+  globalThis.document = {
+    createElement() {
+      const m = makeMockCtx();
+      return { width: 0, height: 0, getContext() { return m.ctx; } };
+    },
+  };
+
+  try {
+    withCleanRaidState(() => {
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      G.portal = null; G.forge = null; G.stations = []; G.shrines = []; G.chests = [];
+
+      // 1. 多分辨率下独立交互按钮始终存在，且与技能弧/右球/悬浮提示条不重叠
+      const dropItem = rollJunk('gem', 2);
+      G.loot = [{ item: dropItem, x: 1.5, y: 0, z: 0, alive: true }];
+      h.buffs.warcry = 3; // 触发 buff 行把提示条上抬到接近交互按钮的高度
+      for (const [w, ht] of [[568, 320], [667, 375], [1024, 768]]) {
+        U.W = w; U.H = ht; U._hits.length = 0;
+        const { ctx } = makeMockCtx();
+        drawMobileConsole(ctx);
+
+        const circles = U._hits.filter(hit => hit.opts && hit.opts.combatCircle && hit.opts.shape === 'circle');
+        const intHit = circles.find(hit => hit.opts.flashId === 'interact');
+        const dashHit = circles.find(hit => hit.opts.flashId === 'dash');
+        const sk0Hit = circles.find(hit => hit.opts.flashId === 'sk0');
+        assert.ok(intHit, `${w}x${ht} 应注册独立交互按钮热区`);
+        assert.ok(dashHit && sk0Hit);
+
+        const dDash = Math.hypot(intHit.opts.cx - dashHit.opts.cx, intHit.opts.cy - dashHit.opts.cy);
+        const dSk0 = Math.hypot(intHit.opts.cx - sk0Hit.opts.cx, intHit.opts.cy - sk0Hit.opts.cy);
+        assert.ok(dDash > intHit.opts.r + dashHit.opts.r + 4, `${w}x${ht} 交互按钮与闪避按钮不应重叠 (${dDash})`);
+        assert.ok(dSk0 > intHit.opts.r + sk0Hit.opts.r + 4, `${w}x${ht} 交互按钮与技能1不应重叠 (${dSk0})`);
+
+        const promptHit = U._hits.find(hit => hit.opts && hit.opts.flashId === 'interact' && !hit.opts.shape);
+        assert.ok(promptHit, `${w}x${ht} 有附近物品时应显示交互提示条`);
+        assert.ok(promptHit.x + promptHit.w <= intHit.opts.cx - intHit.opts.r, `${w}x${ht} 交互提示条右边界不应遮挡交互按钮`);
+      }
+
+      // 2. 点按交互按钮拾取物品、触发祭坛、开箱，无目标时给出提示浮字
+      U.W = 667; U.H = 375;
+      U._hits.length = 0;
+      drawMobileConsole(makeMockCtx().ctx);
+      let intBtn = U._hits.find(hit => hit.opts && hit.opts.flashId === 'interact' && hit.opts.shape === 'circle');
+      intBtn.fn(0);
+      assert.equal(G.loot.length, 0, '点按移动端交互按钮应拾取附近掉落物');
+
+      const sh = { kind: 'frenzy', x: 1.5, y: 0, z: 0, used: false };
+      G.shrines = [sh];
+      U._hits.length = 0;
+      drawMobileConsole(makeMockCtx().ctx);
+      intBtn = U._hits.find(hit => hit.opts && hit.opts.flashId === 'interact' && hit.opts.shape === 'circle');
+      intBtn.fn(0);
+      assert.equal(sh.used, true, '点按移动端交互按钮应激活附近祭坛');
+      G.shrines = [];
+
+      const box = { kind: 'crate', x: 1.5, y: 0, z: 0, opened: false, _savedProg: 0 };
+      G.containers = [box];
+      U._hits.length = 0;
+      drawMobileConsole(makeMockCtx().ctx);
+      intBtn = U._hits.find(hit => hit.opts && hit.opts.flashId === 'interact' && hit.opts.shape === 'circle');
+      intBtn.fn(0);
+      assert.ok(G.channel && G.channel.target === box, '点按移动端交互按钮应开始搜刮容器');
+
+      // 读条期间交互按钮绘制部分进度圆弧
+      G.channel.t = 0.6;
+      const chMock = makeMockCtx();
+      U._hits.length = 0;
+      drawMobileConsole(chMock.ctx);
+      assert.ok(
+        chMock.arcCalls.some(a => Math.abs(a.end - a.start) > 0.1 && Math.abs(a.end - a.start) < Math.PI * 2 - 0.1),
+        '容器读条期间交互按钮应绘制部分进度圆弧',
+      );
+      G.channel = null;
+      G.containers = [];
+
+      // 无可交互目标时点击给出提示
+      clearFloaters();
+      U._hits.length = 0;
+      drawMobileConsole(makeMockCtx().ctx);
+      intBtn = U._hits.find(hit => hit.opts && hit.opts.flashId === 'interact' && hit.opts.shape === 'circle');
+      intBtn.fn(0);
+      assert.ok(G.floaters.some(f => f.text.includes('无可交互')), '附近无目标点击交互按钮应提示');
+
+      // 3. 普攻蓄力期间移动攻击按钮外圈绘制进度圆弧及百分比文字
+      h.charging = true;
+      h.chargeReady = false;
+      h.atkHoldT = (CHARGE_ENTER_T + CHARGE_FULL_T) * 0.5;
+      U._touchAtkDown = true;
+      const atkMock = makeMockCtx();
+      U._hits.length = 0;
+      drawMobileConsole(atkMock.ctx);
+      assert.ok(
+        atkMock.arcCalls.some(a => Math.abs(a.end - a.start) > 0.5 && Math.abs(a.end - a.start) < Math.PI * 2 - 0.5),
+        '蓄力期间普攻按钮外环应绘制进度弧线',
+      );
+      assert.ok(atkMock.textCalls.some(t => t.str.includes('50%')), '蓄力期间普攻按钮应显示进度百分比');
+    });
+  } finally {
+    globalThis.document = prevDocument;
+    U.W = prevState.W;
+    U.H = prevState.H;
+    U._hits = prevState.hits;
+    U._isTouch = prevState._isTouch;
+    U._touchAtkDown = prevState._touchAtkDown;
+    G.portal = prevState.portal;
+    G.forge = prevState.forge;
+    G.stations = prevState.stations;
+    G.shrines = prevState.shrines;
+    G.chests = prevState.chests;
+  }
 });

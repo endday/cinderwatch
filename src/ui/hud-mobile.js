@@ -1,13 +1,16 @@
-import { PI, TAU, clamp } from '../core/util.js';
+import { PI, TAU, HPI, clamp } from '../core/util.js';
 import { calcSkillCooldown } from '../core/formulas.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SKILLS, skillMaxCharges } from '../data/skills.js';
 import { G } from '../gameplay/state.js';
 import { addFloater } from '../gameplay/combat-text.js';
+import { CHARGE_ENTER_T, CHARGE_BURST_DUR, getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
+import { currentExtractTime } from '../gameplay/raid.js';
 import { triggerHeroDodge, useHealthPotion, useTorch } from '../gameplay/skills.js';
 import {
   U, ROMAN, safeInsets, isCompact, joyMaxR, isTouchHud,
   triggerBtnFlash, banner, getMoveInput, getJoyWorldDir, getCombatAim, castSlotWithFeedback,
+  tryInteract, findNearbyInteract,
 } from './context.js';
 import { addHit, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame, drawRoundSocket } from './primitives.js';
 import { drawPixelOrb } from './orbs.js';
@@ -102,6 +105,38 @@ export function drawVirtualJoystick(ctx) {
   ctx.restore();
 }
 
+function drawRingProgress(ctx, cx, cy, r, frac, color, opts) {
+  const o = opts || {};
+  const f = clamp(frac, 0, 1);
+  const lw = o.lineWidth || 3.5;
+  ctx.save();
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = o.trackColor || 'rgba(6, 5, 10, 0.78)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, TAU);
+  ctx.stroke();
+
+  if (f > 0.005) {
+    const startA = -HPI;
+    const endA = startA + f * TAU;
+    ctx.strokeStyle = color;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startA, endA);
+    ctx.stroke();
+
+    if (o.glowTip) {
+      const tx = cx + Math.cos(endA) * r;
+      const ty = cy + Math.sin(endA) * r;
+      ctx.fillStyle = o.tipColor || '#fff6d6';
+      ctx.beginPath();
+      ctx.arc(tx, ty, lw * 0.65, 0, TAU);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 export function drawMobileConsole(ctx) {
   const h = G.hero;
   if (!h) return;
@@ -113,6 +148,9 @@ export function drawMobileConsole(ctx) {
   const atkR = compact ? 34 : 38;
   const arcR = compact ? 88 : 100;
   const btnR = compact ? 25 : 28;
+  const intR = btnR;
+  const intCX = atkCX - (compact ? 132 : 150);
+  const intCY = atkCY - (compact ? 53 : 60);
 
   const orbDia = compact ? 56 : 68;
   const uSock = compact ? 30 : 34;
@@ -132,7 +170,7 @@ export function drawMobileConsole(ctx) {
   const rightOrbCX = barX + barW + orbDia * 0.36;
 
   drawBuffRow(ctx, cx, barY - 22, h);
-  drawInteractPrompt(ctx, cx, barY - (hasActiveBuffs(h) ? 54 : 34), true);
+  drawInteractPrompt(ctx, cx, barY - (hasActiveBuffs(h) ? 54 : 34), true, intCX - intR - 8);
 
   drawGothicPanel(ctx, barX - 8, barY, barW + 16, barH, { cornerSize: 7 });
   addHit(barX - 8, barY, barW + 16, barH, () => {});
@@ -211,15 +249,98 @@ export function drawMobileConsole(ctx) {
   drawPixelOrb(ctx, 'hp', leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
   drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.mana, h.maxMana, U._visMana, U.manaDeny > 0);
 
+  const wStyle = (h.stats && h.stats.weaponStyle) || 'melee';
+  const canChargeStyle = wStyle === 'melee' || wStyle === 'ranged';
+  const chargeProg = getHeroChargeProgress(h);
+  const charging = !!(h.charging && canChargeStyle);
+  const chargeReady = !!(charging && h.chargeReady);
+  const burst = clamp((h.chargeBurstT || 0) / CHARGE_BURST_DUR, 0, 1);
+  const lowStam = !!(charging && wStyle === 'melee' && (h.stamina || 0) < 35);
+  const holdPre = (!charging && canChargeStyle && U._touchAtkDown && h.atk < 0 && !G.channel && h.spinT <= 0)
+    ? clamp((h.atkHoldT || 0) / CHARGE_ENTER_T, 0, 1)
+    : 0;
+  const pal = getChargePalette(h);
+  const progColor = lowStam ? '#ff7a6a' : (chargeReady ? pal.readyCss : pal.css);
+
   drawRoundSocket(ctx, atkCX, atkCY, atkR, {
-    active: U._touchAtkDown,
-    fillTop: '#33161a',
+    active: U._touchAtkDown || charging,
+    fillTop: chargeReady ? '#4a3114' : (charging ? '#3c2116' : '#33161a'),
     fillBot: '#16090c',
-    border: U._touchAtkDown ? '#ffe894' : (U.autoAtk ? '#d99e48' : '#a86d34'),
+    border: charging ? progColor : (U._touchAtkDown ? '#ffe894' : (U.autoAtk ? '#d99e48' : '#a86d34')),
     flash: U._btnFlash.atk || 0,
   });
+
+  if (charging || burst > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(atkCX, atkCY, Math.max(2, atkR - 2), 0, TAU);
+    ctx.clip();
+    const fillH = (atkR - 2) * 2 * (charging ? chargeProg : 1);
+    const fillTopY = atkCY + (atkR - 2) - fillH;
+    ctx.globalAlpha = charging ? (chargeReady ? 0.34 : 0.24) : 0.28 * burst;
+    ctx.fillStyle = progColor;
+    ctx.fillRect(atkCX - atkR, fillTopY, atkR * 2, fillH + 2);
+    if (charging && chargeProg > 0.02 && chargeProg < 0.995) {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#fff5d4';
+      ctx.fillRect(atkCX - atkR, fillTopY, atkR * 2, 1.5);
+    }
+    if (chargeReady || burst > 0) {
+      const pAlpha = chargeReady ? (0.14 + 0.10 * Math.sin(G.t * 14)) : (0.28 * burst);
+      ctx.globalAlpha = pAlpha;
+      const rg = ctx.createRadialGradient(atkCX, atkCY, 2, atkCX, atkCY, atkR - 2);
+      rg.addColorStop(0, '#fff4cf');
+      rg.addColorStop(1, progColor);
+      ctx.fillStyle = rg;
+      ctx.fillRect(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2);
+    }
+    ctx.restore();
+  }
+
+  const ringR = atkR + (compact ? 3.5 : 4);
+  if (charging) {
+    drawRingProgress(ctx, atkCX, atkCY, ringR, chargeProg, progColor, {
+      lineWidth: compact ? 4 : 4.6,
+      glowTip: !chargeReady,
+    });
+  } else if (holdPre > 0.35) {
+    drawRingProgress(ctx, atkCX, atkCY, ringR, holdPre * 0.15, pal.css, {
+      lineWidth: compact ? 3 : 3.5,
+      trackColor: 'rgba(6, 5, 10, 0.35)',
+    });
+  }
+
+  if (chargeReady && !lowStam) {
+    const pulseA = 0.45 + 0.45 * Math.sin(G.t * 14);
+    ctx.save();
+    ctx.strokeStyle = progColor;
+    ctx.globalAlpha = pulseA;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(atkCX, atkCY, ringR + 3, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (burst > 0) {
+    ctx.save();
+    ctx.strokeStyle = pal.readyCss;
+    ctx.globalAlpha = burst * 0.85;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(atkCX, atkCY, atkR + 4 + (1 - burst) * 14, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   drawPxIcon(ctx, 'skSword', atkCX, atkCY - 5, compact ? 2.5 : 2.8);
-  textC(ctx, '普攻/蓄', atkCX, atkCY + (compact ? 17 : 19), compact ? 10 : 11, '#f2d89f', 'center', '700');
+  const atkLabel = lowStam
+    ? '耐力不足'
+    : (chargeReady
+      ? (wStyle === 'ranged' ? '满弦!' : '重击!')
+      : (charging
+        ? ('蓄 ' + Math.round(chargeProg * 100) + '%')
+        : (canChargeStyle ? '普攻/蓄' : '普攻')));
+  textC(ctx, atkLabel, atkCX, atkCY + (compact ? 17 : 19), compact ? 9.5 : 10.5, charging ? progColor : '#f2d89f', 'center', '700');
   addHit(atkCX - atkR, atkCY - atkR, atkR * 2, atkR * 2, () => {
     // 短按轻击、长按 0.22s 直接蓄力，由 updateHero 统一处理，避免按下瞬间甩轻击破背刺
   }, null, { shape: 'circle', cx: atkCX, cy: atkCY, r: atkR, holdAtk: true, combatCircle: true, pad: 8, flashId: 'atk' });
@@ -298,11 +419,95 @@ export function drawMobileConsole(ctx) {
     }
   }
 
+  // 独立交互按钮（位于技能弧线左侧，方便右手拇指一键触发机关/拾取/搜刮/撤离）
+  const ch = G.channel && G.channel.kind !== 'potion' ? G.channel : null;
+  const extracting = G.extracting > 0;
+  const inter = (!ch && !extracting) ? findNearbyInteract() : null;
+
+  if (ch) {
+    const chCol = ch.kind === 'safe' ? '#ff7a48' : '#f2c85b';
+    const chProg = clamp(ch.t / Math.max(0.1, ch.dur), 0, 1);
+    drawRoundSocket(ctx, intCX, intCY, intR, {
+      active: true,
+      fillTop: '#332418',
+      fillBot: '#120d0a',
+      border: chCol,
+      flash: U._btnFlash.interact || 0,
+    });
+    drawRingProgress(ctx, intCX, intCY, intR + 2.5, chProg, chCol, {
+      lineWidth: compact ? 3.2 : 3.6,
+      glowTip: true,
+    });
+    pxText(ctx, Math.max(0, ch.dur - ch.t).toFixed(1), intCX, intCY - 4, 1.0, '#fff0c8', 'center');
+    textC(ctx, ch.kind === 'safe' ? '破解' : '搜刮', intCX, intCY + intR - 9, 9.5, chCol, 'center', '700');
+    addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+      triggerBtnFlash('interact');
+    }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
+  } else if (extracting) {
+    const extProg = clamp(1 - G.extracting / currentExtractTime(), 0, 1);
+    drawRoundSocket(ctx, intCX, intCY, intR, {
+      active: true,
+      fillTop: '#163024',
+      fillBot: '#09140f',
+      border: '#5cf0a0',
+      flash: U._btnFlash.interact || 0,
+    });
+    drawRingProgress(ctx, intCX, intCY, intR + 2.5, extProg, '#5cf0a0', {
+      lineWidth: compact ? 3.2 : 3.6,
+      glowTip: true,
+    });
+    pxText(ctx, G.extracting.toFixed(1), intCX, intCY - 4, 1.0, '#d8ffea', 'center');
+    textC(ctx, '撤离', intCX, intCY + intR - 9, 9.5, '#5cf0a0', 'center', '700');
+    addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+      triggerBtnFlash('interact');
+    }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
+  } else if (inter) {
+    const enabled = !inter.disabled;
+    const pulse = enabled ? (0.45 + 0.45 * Math.sin(G.t * 6)) : 0;
+    if (enabled) {
+      ctx.save();
+      ctx.strokeStyle = inter.color || '#ffe28a';
+      ctx.globalAlpha = 0.25 + 0.45 * pulse;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(intCX, intCY, intR + 3.5, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+    drawRoundSocket(ctx, intCX, intCY, intR, {
+      active: enabled || (U._btnFlash.interact || 0) > 0,
+      fillTop: enabled ? '#2e2418' : '#1b171c',
+      fillBot: '#0e0b10',
+      border: enabled ? (inter.color || '#e5b85c') : '#5a4a36',
+      flash: U._btnFlash.interact || 0,
+    });
+    drawPxIcon(ctx, inter.icon || 'hand', intCX, intCY - 3, compact ? 1.9 : 2.1, enabled ? 1 : 0.45);
+    textC(ctx, inter.shortLabel || '交互', intCX, intCY + intR - 9, 9.5, enabled ? (inter.color || '#f4d182') : '#8f826c', 'center', '700');
+    addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+      triggerBtnFlash('interact');
+      tryInteract();
+    }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
+  } else {
+    drawRoundSocket(ctx, intCX, intCY, intR, {
+      active: (U._btnFlash.interact || 0) > 0,
+      border: '#4a3a26',
+      flash: U._btnFlash.interact || 0,
+    });
+    drawPxIcon(ctx, 'hand', intCX, intCY - 3, compact ? 1.9 : 2.1, 0.35);
+    textC(ctx, '交互', intCX, intCY + intR - 9, 9.5, '#7a6f5e', 'center', '700');
+    addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
+      triggerBtnFlash('interact');
+      if (!tryInteract()) {
+        addFloater(h.x, h.y + 1.5, h.z, '附近无可交互目标', '#9a8f7a', 0.9);
+      }
+    }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
+  }
+
   // V1.3 手机端保留潜行切换按钮 + 火把按钮 + 自动近战开关
   const autoW = compact ? 56 : 64;
   const autoH = compact ? 21 : 23;
   const autoX = atkCX - autoW * 0.5;
-  const autoY = atkCY + atkR + (compact ? 7 : 8);
+  const autoY = atkCY + atkR + (compact ? 8 : 9);
   drawGothicPanel(ctx, autoX, autoY, autoW, autoH, {
     border: U.autoAtk ? '#e0b052' : '#4a3a26',
     glow: U.autoAtk,

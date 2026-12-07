@@ -4,6 +4,7 @@ import { CONTAINERS, CAMP_STATIONS } from '../data/camp.js';
 import { hasRiftKey } from '../gameplay/raid.js';
 import { G } from '../gameplay/state.js';
 import { fogExpAt } from '../gameplay/fog.js';
+import { getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
 import { pickupGroundLoot, itemDisplayName, itemSummary } from '../gameplay/inventory.js';
 import { U, hexCss, proj } from './context.js';
 import {
@@ -94,6 +95,37 @@ export function drawWorldOverlays(ctx) {
           textC(ctx, ch.label + ' ' + Math.max(0, ch.dur - ch.t).toFixed(1) + 's', hp.x, ry - 8, 10.5, '#f5e2b8', 'center', '700');
         }
       }
+    }
+  }
+
+  // 普攻蓄力条（营地与裂隙通用）
+  if (G.hero && !G.hero.dead && G.hero.charging && !G.channel) {
+    const hero = G.hero;
+    const hp = proj(hero.x, hero.y + 1.85, hero.z);
+    if (hp && hp.on) {
+      const prog = getHeroChargeProgress(hero);
+      const pal = getChargePalette(hero);
+      const wStyle = (hero.stats && hero.stats.weaponStyle) || 'melee';
+      const lowStam = wStyle === 'melee' && (hero.stamina || 0) < 35;
+      const col = lowStam ? '#ff7a6a' : (hero.chargeReady ? pal.readyCss : pal.css);
+      const bw = 62, bh = 6, rx = hp.x - bw * 0.5, ry = hp.y - 14;
+      ctx.save();
+      ctx.fillStyle = 'rgba(8,6,10,0.88)';
+      ctx.fillRect(rx - 1, ry - 1, bw + 2, bh + 2);
+      ctx.fillStyle = col;
+      ctx.fillRect(rx, ry, bw * prog, bh);
+      ctx.strokeStyle = hero.chargeReady ? pal.readyCss : '#6e522b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx - 0.5, ry - 0.5, bw + 1, bh + 1);
+      if (hero.chargeReady) {
+        ctx.globalAlpha = 0.55 + 0.35 * Math.sin(G.t * 14);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(rx - 2, ry - 2, bw + 4, bh + 4);
+        ctx.globalAlpha = 1;
+        textC(ctx, wStyle === 'ranged' ? '满弦' : '重击', hp.x, ry - 8, 10, col, 'center', '700');
+      }
+      ctx.restore();
     }
   }
 

@@ -97,6 +97,10 @@ export function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1.0, op
   const sb = opts.charged ? 0.4 : (isFire ? 0.35 : isStorm ? 2.9 : isFrost ? 2.7 : 1.75);
   const sz = reach * (arcDeg > 240 ? 2.05 : 1.55);
   fxTimed(7, h.x + fx * (arcDeg > 240 ? 0.1 : 0.7), h.y + 0.9, h.z + fz * (arcDeg > 240 ? 0.1 : 0.7), sz, sz, sr, sg, sb, 0.95, 0.22, { rot });
+  if (opts.charged) {
+    lightFlash(h.x + fx * 0.9, h.y + 1.0, h.z + fz * 0.9, 0xffc864, 340, 0.28, 14);
+    fxSparks(h.x + fx * 0.9, h.y + 0.95, h.z + fz * 0.9, 14, 5.2, sr, sg, sb, { size: 0.065, grav: 5, life: 0.55 });
+  }
   BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: opts.charged ? 0.95 : 0.75, p: rnd() });
 
   breakChestsAround(h.x + fx * (arcDeg > 240 ? 0 : 0.8), h.z + fz * (arcDeg > 240 ? 0 : 0.8), reach);
@@ -216,6 +220,8 @@ export function hitHero(dmg, kx, kz, opts = {}) {
     h.charging = false;
     h.chargeReady = false;
     h.atkHoldT = 0;
+    h.chargeBurstT = 0;
+    h.chargePartAcc = 0;
   }
 
   const mitigation = calcArmorMitigation(h.stats.armor);
@@ -274,6 +280,13 @@ export function heroDie() {
   h.hp = 0;
   h.dead = true;
   h.alive = false;
+  h.charging = false;
+  h.chargeReady = false;
+  h.atkHoldT = 0;
+  h.chargeBurstT = 0;
+  h.chargePartAcc = 0;
+  h.weaponFlash = 0;
+  h.weaponGlowTint = null;
   G.extracting = 0;
   G.extractTarget = null;
   G.channel = null;

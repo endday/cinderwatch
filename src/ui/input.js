@@ -61,6 +61,10 @@ export function initInput(resizeFn) {
   document.addEventListener('mouseleave', () => {
     U.inside = false;
     U.lmbDown = false;
+    if (U._mouseHoldAtk) {
+      U._mouseHoldAtk = false;
+      U._touchAtkDown = false;
+    }
     if (G.hero && G.hero.lmbMode === 'attack') G.hero.lmbMode = null;
   });
 
@@ -74,6 +78,12 @@ export function initInput(resizeFn) {
 
     const hit = findHitAt(U.mx, U.my, false);
     if (hit) {
+      if (hit.opts && hit.opts.flashId) triggerBtnFlash(hit.opts.flashId);
+      if (hit.opts && hit.opts.holdAtk && e.button === 0) {
+        U._touchAtkDown = true;
+        U._mouseHoldAtk = true;
+        if (G.hero) G.hero.lmbMode = 'attack';
+      }
       hit.fn(e.button);
       return;
     }
@@ -93,6 +103,10 @@ export function initInput(resizeFn) {
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
       U.lmbDown = false;
+      if (U._mouseHoldAtk) {
+        U._mouseHoldAtk = false;
+        U._touchAtkDown = false;
+      }
       if (G.hero) G.hero.lmbMode = null;
     }
     if (e.button === 2) U.rmbDown = false;
