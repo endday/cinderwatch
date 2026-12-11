@@ -4,8 +4,9 @@ import { clamp } from '../core/util.js';
 import { G, CAMP } from '../gameplay/state.js';
 import { itemActions } from '../gameplay/item-actions.js';
 import {
-  equipItem, salvageItem, safeStore, safeTake, unequipToBag, safeStoreEquip,
+  equipItem, salvageItem, dropBagItem, safeStore, safeTake, unequipToBag, safeStoreEquip,
 } from '../gameplay/inventory.js';
+import { useHealthPotion, useTorch, useWeaponOil } from '../gameplay/skills.js';
 import { unequipToStash, insureEquipped, equipFromStash, sellFromStash } from '../gameplay/camp.js';
 import { U, closeItemMenu } from './context.js';
 import { addHit, isHover, textC, drawGothicPanel } from './primitives.js';
@@ -39,8 +40,14 @@ export function runItemAction(entry, info) {
     case 'unequip': ok = unequipToBag(info.slot); if (ok) U.invSel = toBag(); break;
     case 'safeEquip': ok = safeStoreEquip(info.slot); if (ok) U.invSel = toSafe(); break;
     // 局内：背包里的
+    case 'use':
+      if (it.slot === 'consumable') {
+        ok = it.cid === 'potion' ? useHealthPotion() : (it.cid === 'torch' ? useTorch() : useWeaponOil(it.cid));
+      }
+      break;
     case 'equip': equipItem(it, info.idx); ok = h.equip[it.slot] === it; if (ok) U.invSel = { kind: 'equip', slot: it.slot }; break;
     case 'safe': ok = safeStore(info.idx); if (ok) U.invSel = toSafe(); break;
+    case 'drop': ok = !!dropBagItem(info.idx); if (ok) U.invSel = null; break;
     case 'salvage': salvageItem(info.idx); ok = !h.bag.includes(it); if (ok) U.invSel = null; break;
     // 局内：保险箱里的
     case 'take': ok = safeTake(info.idx); if (ok) U.invSel = toBag(); break;

@@ -2,8 +2,10 @@ import * as THREE from '../core/three.js';
 import { PI, TAU, HPI, clamp, rnd, rr, swapRemove } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { RARITY, SHRINE_TYPES } from '../data/items.js';
+import { RIFT_KEY } from '../data/camp.js';
 import { BH } from '../world/constants.js';
 import { gOct, COL, L_WOOD, L_METAL, L_MASON } from '../render/gfx.js';
+import { pulseCamera } from '../render/camera.js';
 import { FX, lightFlash, fxPart, fxSparks, fxEmbers, fxTimed } from '../render/fx.js';
 import { KIT, PartBatch } from '../render/rig.js';
 import { G } from './state.js';
@@ -49,13 +51,14 @@ export function initArpgKits() {
   }, 4, { rad: 0.65 });
 }
 
-export function spawnLoot(x, y, z, item) {
+export function spawnLoot(x, y, z, item, opts = {}) {
+  const quiet = !!(opts && opts.quiet);
   const ang = rnd() * TAU;
-  const spd = rr(1.2, 2.8);
+  const spd = quiet ? rr(0.6, 1.4) : rr(1.2, 2.8);
   const drop = {
     item,
     x, y: y + 0.4, z,
-    vx: Math.cos(ang) * spd, vy: rr(4.2, 6.2), vz: Math.sin(ang) * spd,
+    vx: Math.cos(ang) * spd, vy: quiet ? rr(2.2, 3.4) : rr(4.2, 6.2), vz: Math.sin(ang) * spd,
     rest: false, age: 0, spin: rnd() * TAU,
     alive: true,
     lI: item.rarity === 'legendary' ? 42 : item.rarity === 'set' ? 28 : item.rarity === 'rare' ? 24 : 0,
@@ -63,14 +66,38 @@ export function spawnLoot(x, y, z, item) {
     lx: x, ly: y + 1.0, lz: z, lseed: rnd() * 9,
   };
   G.loot.push(drop);
-  if (item.rarity === 'legendary') {
-    BUS.emit('sfx', { name: 'ignite', x, z, gain: 0.9, p: 0.8 });
-    lightFlash(x, y + 1.5, z, 0xff8a30, 360, 0.7, 18);
+  if (quiet) return drop;
+  if (item.questItem) {
+    BUS.emit('sfx', { name: 'legendaryDrop', x, z, gain: 1.0, p: 0.7 });
+    lightFlash(x, y + 1.6, z, 0xff6b2b, 420, 0.85, 22);
+    fxTimed(4, x, y + 0.12, z, 5.2, 5.2, 3.0, 1.3, 0.4, 0.95, 0.55, { ground: true, grow: 1.5 });
+    fxTimed(5, x, y + 0.9, z, 3.2, 3.2, 3.2, 1.6, 0.5, 1.0, 0.45);
+    fxEmbers(x, y + 0.45, z, 32, 0.7, 1.0, 0.35, 0.12);
+    pulseCamera(0.07);
+    if (!G.slowmo) G.slowmo = 0.25;
+    BUS.emit('ui:banner', { title: '◆ 首领核心 · 必须活着带出！', dur: 3.0, danger: true });
+    BUS.emit('ui:lootFlash', { color: '#ff7043', dur: 0.9 });
+  } else if (item.rarity === 'legendary') {
+    BUS.emit('sfx', { name: 'legendaryDrop', x, z, gain: 0.95, p: 0.8 });
+    lightFlash(x, y + 1.5, z, 0xff8a30, 380, 0.75, 19);
+    fxTimed(4, x, y + 0.12, z, 4.6, 4.6, 2.8, 1.6, 0.45, 0.9, 0.48, { ground: true, grow: 1.4 });
+    fxTimed(5, x, y + 0.85, z, 2.6, 2.6, 3.0, 1.8, 0.5, 0.95, 0.4);
     fxEmbers(x, y + 0.4, z, 28, 0.6, 1.0, 0.45, 0.12);
-    BUS.emit('ui:banner', { title: '暗金掉落 · ' + item.name, dur: 2.6, danger: false });
+    pulseCamera(0.06);
+    if (!G.slowmo) G.slowmo = 0.22;
+    BUS.emit('ui:banner', { title: '★ 暗金掉落 · ' + item.name, dur: 2.6, danger: false });
+    BUS.emit('ui:lootFlash', { color: '#ff9f43', dur: 0.8 });
   } else if (item.rarity === 'set') {
-    BUS.emit('sfx', { name: 'coin', x, z, gain: 0.85, p: 0.9 });
-    fxSparks(x, y + 0.3, z, 12, 3.8, 0.6, 2.4, 1.0, { size: 0.065 });
+    BUS.emit('sfx', { name: 'setDrop', x, z, gain: 0.9, p: 0.85 });
+    lightFlash(x, y + 1.3, z, 0x4ef29a, 300, 0.6, 15);
+    fxTimed(4, x, y + 0.12, z, 3.8, 3.8, 0.45, 2.5, 1.35, 0.85, 0.45, { ground: true, grow: 1.35 });
+    fxSparks(x, y + 0.35, z, 16, 4.2, 0.6, 2.6, 1.15, { size: 0.065 });
+    BUS.emit('ui:banner', { title: '✦ 套装掉落 · ' + item.name, dur: 2.3, danger: false });
+    BUS.emit('ui:lootFlash', { color: '#5cf0a0', dur: 0.65 });
+  } else if (item.slot === 'junk' && item.junk === RIFT_KEY.id) {
+    BUS.emit('sfx', { name: 'setDrop', x, z, gain: 0.72, p: 0.9 });
+    fxSparks(x, y + 0.35, z, 12, 3.8, 0.6, 2.3, 2.8, { size: 0.06 });
+    addFloater(x, y + 1.1, z, '裂隙钥匙!', '#6ee7ff', 1.15);
   } else if (item.rarity === 'rare') {
     BUS.emit('sfx', { name: 'coin', x, z, gain: 0.85, p: 0.9 });
     fxSparks(x, y + 0.3, z, 10, 3.5, 2.6, 2.0, 0.5, { size: 0.06 });

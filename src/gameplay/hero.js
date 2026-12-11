@@ -119,12 +119,13 @@ export function createHero(x, y, z) {
     skillChoice: null,
     spinT: 0, spinHit1: false, spinHit2: false, spinHit3: false, spinRank: 1,
     chargeT: 0, chargeDx: 0, chargeDz: 1, chargeRank: 1, chargeHitSet: null,
-    dodgeT: 0, dodgeDur: 0.26, dodgeCd: 0, dodgeDx: 0, dodgeDz: 1, invuln: 0,
+    dodgeT: 0, dodgeDur: 0.26, dodgeCd: 0, dodgeDx: 0, dodgeDz: 1, invuln: 0, perfectDodgeCd: 0,
     outOfCombatT: 5,
     buffs: {
       warcry: 0, frenzy: 0, shield: 0, conduit: 0, conduitTick: 0,
       barrier: 0, barrierHp: 0, shadowstep: 0, shadowstepBonus: 0.5,
-      evasionCrit: 0, killStamRegen: 0, freeShove: false,
+      evasionCrit: 0, killStamRegen: 0, freeShove: false, counter: 0,
+      oilElem: null, oilT: 0,
     },
     flash: 0, flinch: 0, dead: false, alive: true,
     torch: false, flame: null,
@@ -182,7 +183,9 @@ function updateChannel(h, dt, hasMove) {
     G.channel = null;
     if (ch.kind === 'potion') {
       const def = CONSUMABLES.potion;
-      // 优先消耗背包里的药水，兼容直接扣 h.potions
+      // 药水可喝次数 = max(h.potions, 背包药水数)：腰带保底和背包取较大者（见 skills.js 的 useHealthPotion）。
+      // consumeBagItem 成功后 syncPotionCountFromBag 只取 max、不会把 h.potions 减 1，所以两条分支都要减 1；
+      // 只改 else 分支会让 h.potions 停在旧值，喝药次数多出来。
       if (!consumeBagItem(h, 'potion', 1)) h.potions = Math.max(0, (h.potions || 0) - 1);
       else h.potions = Math.max(0, (h.potions || 0) - 1);
       const eff = 1 + ((h.stats && h.stats.potionEff) || 0);
@@ -201,7 +204,7 @@ function updateChannel(h, dt, hasMove) {
 export function updateHero(dt, input = {}) {
   const {
     moveX = 0, moveZ = 0, aimX = 0, aimZ = 0,
-    holdLmb = false, standAttack = false, autoAttack = false,
+    holdLmb = false, holdMove = false, standAttack = false, autoAttack = false,
     touchAtkDown = false, stealth = false, inside = false, isTouch = false, invOpen = false,
   } = input;
 
@@ -212,6 +215,7 @@ export function updateHero(dt, input = {}) {
   h.flinch = Math.max(0, h.flinch - dt * 5.0);
   h.invuln = Math.max(0, h.invuln - dt);
   h.dodgeCd = Math.max(0, h.dodgeCd - dt);
+  h.perfectDodgeCd = Math.max(0, (h.perfectDodgeCd || 0) - dt);
   h.shoveCd = Math.max(0, (h.shoveCd || 0) - dt);
   h.swapCd = Math.max(0, (h.swapCd || 0) - dt);
   h.castSlowT = Math.max(0, (h.castSlowT || 0) - dt);
@@ -257,6 +261,14 @@ export function updateHero(dt, input = {}) {
   if (h.buffs.shadowstep > 0) h.buffs.shadowstep = Math.max(0, h.buffs.shadowstep - dt);
   if (h.buffs.evasionCrit > 0) h.buffs.evasionCrit = Math.max(0, h.buffs.evasionCrit - dt);
   if (h.buffs.killStamRegen > 0) h.buffs.killStamRegen = Math.max(0, h.buffs.killStamRegen - dt);
+  if (h.buffs.counter > 0) h.buffs.counter = Math.max(0, h.buffs.counter - dt);
+  if (h.buffs.oilT > 0) {
+    h.buffs.oilT = Math.max(0, h.buffs.oilT - dt);
+    if (h.buffs.oilT <= 0) {
+      h.buffs.oilElem = null;
+      addFloater(h.x, h.y + 1.8, h.z, '武器涂油已消退', '#cbb994', 0.9);
+    }
+  }
   if (h.buffs.barrier > 0) {
     h.buffs.barrier = Math.max(0, h.buffs.barrier - dt);
     if (h.buffs.barrier <= 0) h.buffs.barrierHp = 0;
@@ -332,6 +344,10 @@ export function updateHero(dt, input = {}) {
       h.moveTarget = null;
       h.targetMon = null;
       h.stuckT = 0;
+    } else if (holdMove) {
+      h.moveTarget = { x: aimX, z: aimZ };
+      if (!(holdLmb && h.lmbMode === 'attack' && h.targetMon)) h.targetMon = null;
+      h.stuckT = 0;
     } else if (holdLmb) {
       if (standAttack) {
         h.moveTarget = null;
@@ -352,6 +368,12 @@ export function updateHero(dt, input = {}) {
       holdAtkIntent = true;
     } else if (hasKeyMove) {
       if (holdLmb && h.lmbMode === 'attack') holdAtkIntent = true;
+    } else if (holdLmb && h.lmbMode === 'attack' && !h.targetMon) {
+      holdAtkIntent = true;
+      if (holdMove && h.moveTarget) {
+        const dx = h.moveTarget.x - h.x, dz = h.moveTarget.z - h.z, d = Math.hypot(dx, dz);
+        if (d > 0.35) { effX = dx / d; effZ = dz / d; }
+      }
     } else if (h.targetMon) {
       const tm = h.targetMon;
       const dx = tm.x - h.x, dz = tm.z - h.z, d = Math.hypot(dx, dz);
@@ -496,10 +518,13 @@ export function updateHero(dt, input = {}) {
         h.struck = true;
         const wDef = (h.stats && h.stats.weaponDef) || { dmgScale: 1, reach: 2.1 };
         const charged = !!h.atkCharged;
-        const arc = charged ? 175 : (h.stats.wClass === 'greatsword' ? 165 : 135);
+        const comboStep = charged ? 0 : (h.combo || 1);
+        const isFinisher = !charged && comboStep === 3;
+        const arc = (charged ? 175 : (h.stats.wClass === 'greatsword' ? 165 : 135)) + (isFinisher ? 26 : 0);
         const reachMul = charged ? 1.18 : 1.0;
-        const kbMul = (charged ? 1.85 : (h.stats.wClass === 'greatsword' ? 1.45 : 1.0)) * (h.stats.powers.has('titan') ? 1.4 : 1.0) * (1 + (charged ? ((h.stats && h.stats.shoveMul) || 0) : 0));
-        performHeroMeleeHit(arc, reachMul, wDef.dmgScale || 1.0, kbMul, { charged });
+        const dmgMul = (wDef.dmgScale || 1.0) * (isFinisher ? 1.25 : 1.0);
+        const kbMul = (charged ? 1.85 : (h.stats.wClass === 'greatsword' ? 1.45 : 1.0)) * (h.stats.powers.has('titan') ? 1.4 : 1.0) * (1 + (charged ? ((h.stats && h.stats.shoveMul) || 0) : 0)) * (isFinisher ? 1.3 : 1.0);
+        performHeroMeleeHit(arc, reachMul, dmgMul, kbMul, { charged, combo: comboStep });
       }
       if (h.atk >= 1) {
         h.atk = -1;
@@ -547,6 +572,13 @@ export function updateHero(dt, input = {}) {
       h.ph += spd * dt * 2.55;
       h.mv = damp(h.mv, throttle, 14, dt);
       h.stillT = 0;
+      // 脚步声只做听觉反馈，和下面的噪音判定无关：潜行不出噪音，但仍有更轻的脚步
+      h.stepT = (h.stepT || 0) + dt;
+      if (h.stepT >= (h.stepGap || 0.45)) {
+        h.stepT = 0;
+        h.stepGap = 0.41 + Math.random() * 0.09; // 不用玩法用的 rnd()，免得脚步节奏改动其他系统的随机序列
+        BUS.emit('sfx', { name: 'step', x: h.x, z: h.z, gain: (h.stealth ? 0.25 : 0.6) * Math.min(1, 0.45 + throttle * 0.75), p: h.stealth ? 1 : 0 });
+      }
       if (!h.stealth && G.scene === 'raid') {
         h.moveNoiseT = (h.moveNoiseT || 0) + dt;
         if (h.moveNoiseT >= 0.45) {
@@ -568,7 +600,7 @@ export function updateHero(dt, input = {}) {
     h.vx *= kd; h.vz *= kd;
     const prevX = h.x, prevZ = h.z;
     resolveMove(B, h, h.x + (vx + h.vx) * dt, h.z + (vz + h.vz) * dt);
-    if (h.moveTarget && !holdLmb) {
+    if (h.moveTarget && !holdMove && !(holdLmb && h.lmbMode === 'move')) {
       if (Math.hypot(h.x - prevX, h.z - prevZ) < 0.012) {
         h.stuckT += dt;
         if (h.stuckT > 0.25) { h.moveTarget = null; h.stuckT = 0; }
@@ -657,7 +689,22 @@ export function drawHero(hoverMon = null) {
     }
   }
 
+  if (h.weapon && !h.charging && swingGlow <= 0.05 && h.buffs && h.buffs.oilT > 0 && h.buffs.oilElem && FX.segs) {
+    const oc = h.buffs.oilElem === 'fire'
+      ? [2.8, 1.1, 0.25]
+      : (h.buffs.oilElem === 'shock' ? [0.65, 1.5, 3.0] : [0.65, 2.0, 3.0]);
+    FX.segs.push(RIGOUT.base.x, RIGOUT.base.y, RIGOUT.base.z, 0.036, RIGOUT.tip.x, RIGOUT.tip.y, RIGOUT.tip.z, 0.024, oc[0], oc[1], oc[2], 0.72);
+  }
   const pulse = 0.8 + 0.2 * Math.sin(G.t * 4);
+  if (h.dodgeT > 0) {
+    FX.add.push(h.x, h.y + 0.1, h.z, 1.85, 1.85, 0, 0, 0.45, 2.3, 2.9, 0.72, 4, 0, 0.48, 1);
+  }
+  if (h.buffs.counter > 0 && !h.charging) {
+    FX.add.push(h.x, h.y + 0.08, h.z, 1.65 * pulse, 1.65 * pulse, 0, 0, 0.5, 2.4, 2.9, 0.55, 4, 0, 0.48, 1);
+    if (h.weapon && FX.segs) {
+      FX.segs.push(RIGOUT.base.x, RIGOUT.base.y, RIGOUT.base.z, 0.032, RIGOUT.tip.x, RIGOUT.tip.y, RIGOUT.tip.z, 0.022, 0.7, 2.4, 3.0, 0.65);
+    }
+  }
   if (h.buffs.barrier > 0 && h.buffs.barrierHp > 0) {
     FX.add.push(h.x, h.y + 0.1, h.z, 2.3 * pulse, 2.3 * pulse, 0, 0, 0.55, 1.85, 2.8, 0.85, 4, 0, 0.5, 1);
   } else if (h.buffs.shield > 0) {

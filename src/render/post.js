@@ -1,12 +1,26 @@
 import * as THREE from '../core/three.js';
 import { HASH } from '../core/util.js';
+import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SH } from './gfx.js';
+
+// 画质三档。高 = 现状；中 / 低 主要给手机降温：跳过 40-tap 景深、降阴影分辨率、降内部分辨率。
+// moon / beacon 是阴影贴图边长（0 = 关掉这盏灯的阴影）；touchFps 只对触屏设备锁帧，桌面不锁。
+const TIER_CFG = {
+  high: { dof: true, moon: 2048, beacon: 1024, scale: 1, touchFps: 40 },
+  mid: { dof: false, moon: 1024, beacon: 512, scale: 0.8, touchFps: 30 },
+  low: { dof: false, moon: 1024, beacon: 0, scale: 0.6, touchFps: 30 },
+};
+export const QUALITY_TIERS = ['high', 'mid', 'low'];
 
 export const R = {
   renderer: null, scene: null, cam: null, canvas: null,
   dw: 2, dh: 2, iw: 2, ih: 2, maxIH: 620, maxPix: 690000, quality: 1,
   cssW: 2, cssH: 2, physW: 2, physH: 2, rot: 0, rotDir: 1, isMobile: false,
   safe: [0, 0, 0, 0], safeCss: [0, 0, 0, 0], lite: 0, opt: !HASH.noopt,
+  // 画质档位：tierCfg 是当前档的参数，onTier 是切档后要通知的回调（fx.js 用它改阴影）
+  tier: 'high', tierCfg: TIER_CFG.high, tierScale: 1, dofOn: true, fpsCap: 0, onTier: [],
+  // 2D HUD 画布的像素比（触屏封顶 2）；0 = 还没算过，UI 那边退回 R.dpr
+  hudDpr: 0,
   viewH: 27, fitW: 45, fitTall: 33, shiftY: 0, px: 0.04,
   sub: new THREE.Vector2(), ditherOfs: new THREE.Vector2(),
   focusZ: 60, fade: 0, exposure: 1.0,
@@ -213,6 +227,41 @@ export function detectMobile() {
   return coarse || ua || touchSmall;
 }
 
+function isTouchDevice() {
+  if (R.isMobile) return true;
+  return typeof window !== 'undefined' && !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+}
+
+// 把当前档位的参数写进 R（不改渲染目标，改尺寸由 resizeRenderer 负责）
+function applyTier() {
+  const cfg = TIER_CFG[R.tier] || TIER_CFG.high;
+  R.tierCfg = cfg;
+  R.tierScale = cfg.scale;
+  R.dofOn = cfg.dof;
+  R.fpsCap = isTouchDevice() ? cfg.touchFps : 0;
+}
+
+export function getQualityTier() {
+  return R.tier;
+}
+
+/**
+ * 切换画质档位：立即生效并写存档。非法值按 high 处理。
+ * @param {'high'|'mid'|'low'} tier
+ * @param {boolean} [persist=true] 是否写入 localStorage（启动时读存档传 false）
+ * @returns {string} 实际生效的档位
+ */
+export function setQualityTier(tier, persist = true) {
+  const t = QUALITY_TIERS.includes(tier) ? tier : 'high';
+  R.tier = t;
+  if (persist) STORAGE.setString(STORAGE_KEYS.quality, t);
+  applyTier();
+  // 渲染器还没建（启动早期）就不用重建渲染目标，initLights 会按档位取阴影尺寸
+  if (R.renderer) resizeRenderer();
+  for (const fn of R.onTier) fn(t);
+  return t;
+}
+
 export function computeRotation(physW, physH) {
   if (HASH.rotate === '0') return 0;
   if (HASH.rotate === '1') return 1;
@@ -233,6 +282,9 @@ export function resizeRenderer() {
   const physW = Math.max(8, Math.round(vv ? vv.width : ((typeof window !== 'undefined' && window.innerWidth) || 1280)));
   const physH = Math.max(8, Math.round(vv ? vv.height : ((typeof window !== 'undefined' && window.innerHeight) || 720)));
   R.isMobile = detectMobile();
+  // 设备类型可能变了（横竖屏、外接屏），锁帧上限要跟着重算
+  applyTier();
+  R.hudDpr = Math.min(dpr, R.isMobile ? 2 : 3);
   R.physW = physW;
   R.physH = physH;
   R.rot = computeRotation(physW, physH);
@@ -262,12 +314,12 @@ export function resizeRenderer() {
   }
   R.renderer.setSize(dw, dh, false);
   const texel = Math.max(2, Math.sqrt(dw * dh / R.maxPix), Math.min(dw, dh) / R.maxIH);
-  let ih = Math.round(dh / texel * R.quality);
+  let ih = Math.round(dh / texel * R.quality * R.tierScale);
   ih = Math.max(ih, Math.min(dh, 240));
   let iw = Math.max(8, Math.round(dw * ih / dh));
   if (iw > 1500) { ih = Math.round(ih * 1500 / iw); iw = 1500; }
   R.iw = iw; R.ih = ih;
-  for (const k in R.rt) { R.rt[k].dispose(); if (R.rt[k].depthTexture) R.rt[k].depthTexture.dispose(); }
+  for (const k in R.rt) { if (!R.rt[k]) continue; R.rt[k].dispose(); if (R.rt[k].depthTexture) R.rt[k].depthTexture.dispose(); }
   const mk = (w, h, type, filter, depth) => {
     const t = new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, minFilter: filter, magFilter: filter, depthBuffer: !!depth, stencilBuffer: false, generateMipmaps: false });
     if (depth) { t.depthTexture = new THREE.DepthTexture(w, h); t.depthTexture.type = THREE.UnsignedIntType; }
@@ -275,14 +327,15 @@ export function resizeRenderer() {
   };
   const HF = THREE.HalfFloatType, NE = THREE.NearestFilter, LI = THREE.LinearFilter;
   R.rt.scene = mk(iw, ih, HF, NE, true);
-  R.rt.atmo = mk(iw, ih, HF, NE, false);
-  R.rt.dof = mk(iw, ih, HF, LI, false);
+  // 跳过景深时 atmo 直接喂给亮通（那里按半像素偏移取样），所以改用线性过滤；省掉 dof 那张渲染目标
+  R.rt.atmo = mk(iw, ih, HF, R.dofOn ? NE : LI, false);
+  R.rt.dof = R.dofOn ? mk(iw, ih, HF, LI, false) : null;
   const bw = Math.max(4, iw >> 1), bh = Math.max(4, ih >> 1), cw = Math.max(2, iw >> 2), ch = Math.max(2, ih >> 2);
   R.rt.bA = mk(bw, bh, HF, LI, false); R.rt.bA2 = mk(bw, bh, HF, LI, false);
   R.rt.bB = mk(cw, ch, HF, LI, false); R.rt.bB2 = mk(cw, ch, HF, LI, false);
   R.rt.final = mk(iw, ih, THREE.UnsignedByteType, LI, false);
   const hud = document.getElementById('hud');
-  if (hud) { hud.width = dw; hud.height = dh; }
+  if (hud) { hud.width = Math.max(8, Math.floor(logW * R.hudDpr)); hud.height = Math.max(8, Math.floor(logH * R.hudDpr)); }
 }
 
 export function fsPass(mat, target) {
@@ -304,14 +357,19 @@ export function renderFrame({ fogScale = 0, movingShadows = false, onScheduleSha
   u.uAO.value.y = 0.85 / R.px;
   u.uWind.value.set(SH.uTime.value * 0.05, SH.uTime.value * 0.021);
   fsPass(M.atmo, T.atmo);
-  u = M.dof.uniforms; u.tColor.value = T.atmo.texture; u.tDepth.value = T.scene.depthTexture; u.uPx.value.copy(px);
-  const zr = cam.far - cam.near;
-  const dsc = R.dofScale || 1;
-  u.uDof.value.set((R.focusZ - cam.near) / zr, 3.2 * dsc / zr, 11.5 * dsc / zr, HASH.nodof || R.lite ? 0.6 : Math.max(2, Math.min(R.ih, R.iw * 1.6) * 0.0145));
-  const nd = R.dofD || 20;
-  u.uNear.value.set(Math.max(4 * dsc, 0.55 * nd) / zr, Math.max(6, nd) / zr, 0.6, R.opt ? 0.25 : -1);
-  fsPass(M.dof, T.dof);
-  u = M.bright.uniforms; u.tColor.value = T.dof.texture; u.uPx.value.copy(px); fsPass(M.bright, T.bA);
+  // 中 / 低画质整段跳过景深：atmo 的输出直接当成后面的底图（alpha 通道同样带着 fogVis）
+  let src = T.atmo;
+  if (R.dofOn && T.dof) {
+    u = M.dof.uniforms; u.tColor.value = T.atmo.texture; u.tDepth.value = T.scene.depthTexture; u.uPx.value.copy(px);
+    const zr = cam.far - cam.near;
+    const dsc = R.dofScale || 1;
+    u.uDof.value.set((R.focusZ - cam.near) / zr, 3.2 * dsc / zr, 11.5 * dsc / zr, HASH.nodof || R.lite ? 0.6 : Math.max(2, Math.min(R.ih, R.iw * 1.6) * 0.0145));
+    const nd = R.dofD || 20;
+    u.uNear.value.set(Math.max(4 * dsc, 0.55 * nd) / zr, Math.max(6, nd) / zr, 0.6, R.opt ? 0.25 : -1);
+    fsPass(M.dof, T.dof);
+    src = T.dof;
+  }
+  u = M.bright.uniforms; u.tColor.value = src.texture; u.uPx.value.copy(px); fsPass(M.bright, T.bA);
   u = M.blur.uniforms;
   u.tColor.value = T.bA.texture; u.uDir.value.set(1 / T.bA.width, 0); fsPass(M.blur, T.bA2);
   u.tColor.value = T.bA2.texture; u.uDir.value.set(0, 1 / T.bA.height); fsPass(M.blur, T.bA);
@@ -319,7 +377,7 @@ export function renderFrame({ fogScale = 0, movingShadows = false, onScheduleSha
   u.tColor.value = T.bB2.texture; u.uDir.value.set(0, 1 / T.bB.height); fsPass(M.blur, T.bB);
   u.tColor.value = T.bB.texture; u.uDir.value.set(1.6 / T.bB.width, 0); fsPass(M.blur, T.bB2);
   u.tColor.value = T.bB2.texture; u.uDir.value.set(0, 1.6 / T.bB.height); fsPass(M.blur, T.bB);
-  u = M.comp.uniforms; u.tColor.value = T.dof.texture; u.tBloomA.value = T.bA.texture; u.tBloomB.value = T.bB.texture;
+  u = M.comp.uniforms; u.tColor.value = src.texture; u.tBloomA.value = T.bA.texture; u.tBloomB.value = T.bB.texture;
   u.uGrade.value.x = R.exposure; u.uGrade.value.w = R.fade; u.uRes.value.set(R.iw, R.ih);
   fsPass(M.comp, T.final);
   u = M.up.uniforms; u.tColor.value = T.final.texture; u.uTex.value.set(R.iw, R.ih); u.uOut.value.set(R.dw, R.dh); u.uSeed.value = (SH.uTime.value * 60 % 1000) * 7.13;

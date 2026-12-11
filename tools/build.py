@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# tools/build.mjs 的包装：参数原样透传（--check / --minify / --dev）。
 import os
 import subprocess
 import sys

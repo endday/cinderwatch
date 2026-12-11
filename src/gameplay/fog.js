@@ -32,6 +32,7 @@ export const FOG = {
   _lastVisR: -1,
   _hadPortal: false,
   _rayActive: false,
+  _rayToExit: false,
 };
 
 // V1.3 5.5 深区黑暗与火把可见半径计算
@@ -108,6 +109,7 @@ export function resetFog() {
   FOG._lastVisR = -1;
   FOG._hadPortal = false;
   FOG._rayActive = false;
+  FOG._rayToExit = false;
   FOG.tex.needsUpdate = true;
   if (R.fogInfo) {
     R.fogTex = FOG.tex;
@@ -116,13 +118,16 @@ export function resetFog() {
 }
 
 function buildOcclusionRays(hx, hz, visionR, B) {
-  if (!B || !B.raycastOccluder || B.kind === 'camp') {
+  const cast = B && B.kind !== 'camp' && (B.raycastFogOccluder || B.raycastOccluder);
+  if (!cast) {
     FOG._rayActive = false;
+    FOG._rayToExit = false;
     return;
   }
+  FOG._rayToExit = cast === B.raycastFogOccluder;
   for (let i = 0; i < RAY_N; i++) {
     const a = (i / RAY_N) * TAU;
-    _rayDists[i] = B.raycastOccluder(hx, hz, Math.cos(a), Math.sin(a), visionR);
+    _rayDists[i] = cast(hx, hz, Math.cos(a), Math.sin(a), visionR);
   }
   FOG._rayActive = true;
 }
@@ -156,9 +161,11 @@ export function revealFogDisc(wx0, wz0, rad, setLive = true, setExp = true, useR
         const frac = fi - Math.floor(fi);
         const maxD = _rayDists[i0] * (1 - frac) + _rayDists[i1] * frac;
         if (maxD < rad - 0.05) {
-          if (d > maxD + 0.6) continue; // 被障碍物挡住：完全不可见
-          if (d > maxD) {
-            const occFade = 1 - (d - maxD) / 0.6;
+          const fadeStart = FOG._rayToExit ? (maxD - 0.1) : maxD;
+          const fadeSpan = FOG._rayToExit ? 0.4 : 0.6;
+          if (d > fadeStart + fadeSpan) continue; // 被障碍物挡住：完全不可见
+          if (d > fadeStart) {
+            const occFade = 1 - (d - fadeStart) / fadeSpan;
             vNorm = Math.min(vNorm, occFade);
           }
         }

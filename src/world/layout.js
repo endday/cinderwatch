@@ -415,6 +415,9 @@ export function genRaidLayout(mapDef, seed, opts = {}) {
   if (redSafes.length) activeSafes.push(redSafes[Math.floor(rng() * redSafes.length)]);
   if (rng() < 0.65 && otherSafes.length) activeSafes.push(otherSafes[Math.floor(rng() * otherSafes.length)]);
 
+  const sealPool = Array.isArray(mapDef.sealCandidates) ? mapDef.sealCandidates : [];
+  const activeSealExit = sealPool.length ? { ...sealPool[Math.floor(rng() * sealPool.length)] } : null;
+
   const covers = (mapDef.covers || []).map(c => ({ ...c }));
 
   const deepBorder = mapDef.deepBorder ? {
@@ -429,7 +432,7 @@ export function genRaidLayout(mapDef, seed, opts = {}) {
     pois, keep, arena, cave, gate, kx: keep.x,
     roads,
     stream: [[-120, 120]], bridges: [], ponds: [], mirrored: false,
-    covers, deepBorder, drop, activeKeyExits, activeSafes,
+    covers, deepBorder, drop, activeKeyExits, activeSafes, activeSealExit,
     tutorial: !!opts.tutorial,
   };
 }

@@ -2,7 +2,7 @@ import { PI, TAU, HPI, clamp, rnd, rr, dist2 } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { calcSkillCooldown } from '../core/formulas.js';
 import { SKILLS, skillMaxCharges } from '../data/skills.js';
-import { WEAPON_TYPES, CONSUMABLES } from '../data/items.js';
+import { WEAPON_TYPES, CONSUMABLES, OIL_IDS } from '../data/items.js';
 import { BH } from '../world/constants.js';
 import { FX, lightFlash, fxDust, fxSparks, fxEmbers, fxBolt, fxTimed } from '../render/fx.js';
 import { G } from './state.js';
@@ -185,6 +185,13 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
   // ---- 近战轻击 / 蓄力重击 ----
   const stamCost = charged ? 35 : (wDef.stamina || 16);
   if (!spendStamina(h, stamCost)) return false;
+  if (charged) {
+    h.combo = 1;
+    h.comboReset = 0;
+  } else {
+    h.combo = (h.comboReset > 0) ? ((h.combo % 3) + 1) : 1;
+    h.comboReset = 1.65;
+  }
   h.atkCharged = charged;
   h.atkDur = ((wDef.interval || 0.75) * (charged ? 1.15 : 1.0)) / Math.max(0.4, spdMul);
   h.atk = 0;
@@ -192,8 +199,9 @@ export function triggerHeroAttack(aimX, aimZ, noLunge = false, opts = {}) {
   h.outOfCombatT = 0;
   BUS.emit('noise', { x: h.x, z: h.z, r: Math.max(2, (charged ? 14 : (wDef.noise || 8)) * noiseScale), kind: charged ? 'heavy' : 'melee' });
   if (!noLunge) {
-    h.vx += Math.sin(h.yaw) * (charged ? 4.4 : 2.2);
-    h.vz += Math.cos(h.yaw) * (charged ? 4.4 : 2.2);
+    const lungeSpd = charged ? 4.4 : (h.combo === 3 ? 3.2 : 2.2);
+    h.vx += Math.sin(h.yaw) * lungeSpd;
+    h.vz += Math.cos(h.yaw) * lungeSpd;
   }
   return true;
 }
@@ -552,12 +560,34 @@ export function useTorch() {
   return true;
 }
 
+export function useWeaponOil(cid) {
+  const h = G.hero;
+  const def = CONSUMABLES[cid];
+  if (!h || h.dead || G.phase !== 'play' || !def || !def.elem) return false;
+  if (!consumeBagItem(h, cid, 1)) {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    addFloater(h.x, h.y + 1.85, h.z, '没有' + def.name, '#ffaa66', 0.95);
+    return false;
+  }
+  const dur = def.duration || 60;
+  h.buffs.oilElem = def.elem;
+  h.buffs.oilT = dur;
+  const sfxName = def.elem === 'fire' ? 'ignite' : (def.elem === 'shock' ? 'zap' : 'splash');
+  const fc = def.elem === 'fire' ? '#ff9442' : (def.elem === 'shock' ? '#7fd0ff' : '#9de6ff');
+  const sc = def.elem === 'fire' ? [2.8, 1.1, 0.25] : (def.elem === 'shock' ? [0.65, 1.5, 3.0] : [0.65, 2.0, 3.0]);
+  BUS.emit('sfx', { name: sfxName, x: h.x, z: h.z, gain: 0.75, p: 0.6 });
+  fxSparks(h.x, h.y + 1.0, h.z, 12, 3.8, sc[0], sc[1], sc[2], { size: 0.055, grav: 3 });
+  addFloater(h.x, h.y + 1.85, h.z, def.name + '（' + dur + '秒）', fc, 1.1);
+  return true;
+}
+
 export function useHotbarSlot(idx) {
   const h = G.hero;
   if (!h) return false;
   const cid = (h.hotbar && h.hotbar[idx]) || (idx === 0 ? 'potion' : idx === 1 ? 'torch' : 'arrow');
   if (cid === 'potion') return useHealthPotion();
   if (cid === 'torch') return useTorch();
+  if (OIL_IDS.includes(cid)) return useWeaponOil(cid);
   const arrows = countBagConsumable(h, 'arrow');
   const hasBow = !!((h.equip && h.equip.weapon && weaponClassOf(h.equip.weapon) === 'bow') || (h.equip && h.equip.weapon2 && weaponClassOf(h.equip.weapon2) === 'bow'));
   addFloater(h.x, h.y + 1.85, h.z, hasBow ? ('箭矢剩余 ' + arrows) : ('箭矢 ×' + arrows + '（需先装备短弓或重弩）'), hasBow ? '#9ef2b8' : '#ffd27a', 0.95);

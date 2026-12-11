@@ -18,13 +18,15 @@
   ```
 - **打包与测试**：
   ```bash
-  npm run build             # 打包 src/app/main.js -> dist/index.html，并同步到根目录 index.html
+  npm run build             # 发布构建：打包 src/app/main.js -> dist/index.html，并同步到根目录 index.html
   npm run build -- --minify # 压缩打包
   npm run build:check       # 仅校验 dist/index.html，不覆盖根目录 index.html
+  npm run build:dev         # 开发包：只产出 dist/index.html，保留 window.__cw 和作弊类网址参数（截图、录屏脚本用）
   npm run preview           # 预览 dist/ 产物
   npm test                  # 运行原生 node:test 单元测试与构建校验
   ```
-- **Python 构建包装**：`python3 tools/build.py [--check] [--minify]`（底层调用 `tools/build.mjs`）。
+- **Python 构建包装**：`python3 tools/build.py [--check] [--minify] [--dev]`（底层调用 `tools/build.mjs`）。
+- **发布包与开发包**：`npm run build` 默认是发布构建，产物里没有 `window.__cw`，`reset` / `gold` / `camp` / `floor` / `level` / `board` / `biome` / `raid` / `lit` / `zone` 这些网址参数一律忽略。调试入口只在 `npm run dev` 和 `npm run build:dev` 里保留。`tools/cdp.js`、`tools/record.js` 默认加载 `dist/index.html`，用之前先跑一次 `npm run build:dev`。
 
 ---
 
@@ -82,10 +84,16 @@
 ### 移动端（触屏）
 - 左侧虚拟摇杆控制移动，右侧提供攻击（短按轻击/长按蓄力）、翻滚、潜行切换、技能槽、药水/火把补给、交互与背包/地图按钮。
 
+### 画质档位
+设置里可选 高 / 中 / 低，默认高，切换后立即生效并记住：
+- **高**：景深开；阴影 2048（月光）/ 1024（信标点光），触屏 ×0.75；触屏锁 40fps，桌面不锁帧。
+- **中**：跳过景深；阴影 1024 / 512；内部分辨率 ×0.8；触屏锁 30fps。
+- **低**：跳过景深；关掉信标点光阴影，月光阴影 1024；内部分辨率 ×0.6；触屏锁 30fps。
+
 ### 调试用 URL Hash 参数
 可在页面地址后拼接 `#key=val&...`：
-- 画面与性能：`q=<0.4..2>`（渲染分辨率倍率）、`lite=1`（精简画质）、`nodof=1`、`noopt=1`、`rotate=0|1|-1`
-- 测试调试：`reset=1`（清档重开）、`gold=<n>`（设定金币）、`camp=0`（跳过基地直接进局）、`raid=<s>`（推进局内秒数）、`lit=1`（开局点火把）、`zone=red`（传送至深区）
+- 画面与性能（发布包也生效）：`q=<0.4..2>`（渲染分辨率倍率）、`lite=1`（精简画质）、`nodof=1`、`noopt=1`、`rotate=0|1|-1`
+- 测试调试（只在开发服务器和 `npm run build:dev` 的开发包里生效）：`reset=1`（清档重开）、`gold=<n>`（设定金币）、`camp=0`（跳过基地直接进局）、`raid=<s>`（推进局内秒数）、`lit=1`（开局点火把）、`zone=red`（传送至深区）
 
 ---
 

@@ -14,15 +14,44 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="深渊突围">
 <meta name="format-detection" content="telephone=no">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%23090b11'/%3E%3Cpath d='M7 2h2v2h1v2h1v2h1v3h-1v2H9v1H7v-1H5v-2H4V8h1V6h1V4h1z' fill='%23ff8a3c'/%3E%3Cpath d='M7 7h2v2h1v2H9v1H7v-1H6V9h1z' fill='%23ffe2a0'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%23090b11'/%3E%3Cpath d='M6 2h2v1H6zM5 3h3v1H5zM5 4h3v1H5zM10 4h1v1h-1zM4 5h7v1H4zM4 6h7v1H4zM3 7h8v1H3zM3 8h9v1H3zM2 9h10v1H2zM2 10h11v1H2zM2 11h11v1H2zM3 12h9v1H3zM4 13h7v1H4z' fill='%23ff8a3c'/%3E%3Cpath d='M6 7h2v1H6zM5 8h4v1H5zM5 9h5v1H5zM4 10h7v1H4zM5 11h5v1H5zM6 12h3v1H6z' fill='%23ffe2a0'/%3E%3C/svg%3E">
 <style>
 html,body{position:fixed;left:0;top:0;right:0;bottom:0;margin:0;width:100%;height:100%;background:#020308;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 #stage{position:fixed;left:0;top:0;width:100%;height:100%;transform-origin:0 0;overflow:hidden}
 canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
 #hud{pointer-events:none}
-#load{position:absolute;left:0;top:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;color:#e8b04a;font:600 20px/1.5 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.08em;pointer-events:none}
-#load small{color:#a79e8a;font-weight:400;font-size:13px;letter-spacing:.02em}
+#load{position:absolute;left:0;top:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;background:#05060b;background-image:radial-gradient(circle at 50% 41%,rgba(64,38,20,.34) 0%,rgba(28,19,14,.22) 34%,rgba(3,4,8,.98) 72%);color:#e8b04a;font:600 18px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;pointer-events:none;z-index:10}
+#load small{color:#a79e8a;font-weight:400;font-size:13px;letter-spacing:.02em;margin-top:6px}
+.cw-tower{display:block;width:120px;height:112px;margin-bottom:6px;overflow:visible}
+.cw-arcs{transform-box:fill-box;transform-origin:center;animation:cwSpin 7s linear infinite}
+.cw-banner{transform-box:fill-box;transform-origin:50% 0%;animation:cwBanner 2.6s ease-in-out infinite}
+.cw-flame-out{transform-box:fill-box;transform-origin:50% 100%;animation:cwFlickerA .55s ease-in-out infinite alternate}
+.cw-flame-mid{transform-box:fill-box;transform-origin:50% 100%;animation:cwFlickerB .42s ease-in-out infinite alternate}
+.cw-flame-core{transform-box:fill-box;transform-origin:50% 100%;animation:cwFlickerC .34s ease-in-out infinite alternate}
+.cw-spark{animation:cwSparkRise 1.65s linear infinite;opacity:0}
+.cw-s2{animation-delay:-.34s;animation-duration:1.45s}
+.cw-s3{animation-delay:-.72s;animation-duration:1.85s}
+.cw-s4{animation-delay:-1.05s;animation-duration:1.55s}
+.cw-s5{animation-delay:-1.38s;animation-duration:1.72s}
+.cw-title{font-size:22px;font-weight:700;color:#f5d284;letter-spacing:.08em;text-shadow:0 1px 2px #050407}
+.cw-sub{margin-top:6px;font-size:12.5px;font-weight:600;color:#e8b04a;letter-spacing:.04em}
+.cw-bar{position:relative;width:clamp(200px,calc(100vw - 88px),320px);height:7px;margin-top:15px;background:rgba(18,15,22,.92);border:1px solid #5e4726;box-sizing:border-box}
+.cw-bar::before,.cw-bar::after{content:"";position:absolute;top:50%;width:6px;height:6px;background:#d6ab56;transform:translate(-50%,-50%) rotate(45deg)}
+.cw-bar::before{left:0}
+.cw-bar::after{left:100%}
+.cw-bar-fill{position:relative;height:100%;width:58%;background:linear-gradient(90deg,#7a5422,#e8b04a 55%,#f8dfa0);overflow:hidden;animation:cwProg .75s ease-out forwards}
+.cw-bar-fill::after{content:"";position:absolute;top:0;bottom:0;left:-24px;width:24px;background:linear-gradient(90deg,rgba(255,245,210,0),rgba(255,245,210,.45),rgba(255,245,210,0));animation:cwSheen 1.2s linear infinite}
+.cw-hint{margin-top:14px;font-size:11.5px;font-weight:400;color:#9c8e76}
+@keyframes cwSpin{to{transform:rotate(360deg)}}
+@keyframes cwBanner{0%,100%{transform:skewX(-2deg)}50%{transform:skewX(2.5deg)}}
+@keyframes cwFlickerA{0%{transform:scale(1,.96) skewX(-2deg)}100%{transform:scale(1.03,1.08) skewX(2.5deg)}}
+@keyframes cwFlickerB{0%{transform:scale(.96,1.05) skewX(2deg)}100%{transform:scale(1.04,.94) skewX(-2.5deg)}}
+@keyframes cwFlickerC{0%{transform:scale(1,.92)}100%{transform:scale(1.06,1.1)}}
+@keyframes cwSparkRise{0%{transform:translate(0,0) scale(1);opacity:0}20%{opacity:.92}80%{opacity:.75}100%{transform:translate(4px,-34px) scale(.65);opacity:0}}
+@keyframes cwProg{from{width:16%}to{width:58%}}
+@keyframes cwSheen{to{transform:translateX(360px)}}
+@media (prefers-reduced-motion:reduce){.cw-arcs,.cw-banner,.cw-flame-out,.cw-flame-mid,.cw-flame-core,.cw-spark,.cw-bar-fill::after{animation:none}}
 #safe{position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
 </style>
 </head>
@@ -30,7 +59,82 @@ canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch
 <div id="stage">
 <canvas id="gl"></canvas>
 <canvas id="hud"></canvas>
-<div id="load">深渊突围<br><small>正在构筑裂隙世界...</small></div>
+<div id="load">
+<svg class="cw-tower" viewBox="0 0 120 112" width="120" height="112" aria-hidden="true">
+<defs>
+<radialGradient id="cwGlow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#ff9a3a" stop-opacity=".34"/><stop offset="48%" stop-color="#da6622" stop-opacity=".14"/><stop offset="100%" stop-color="#120a08" stop-opacity="0"/></radialGradient>
+<linearGradient id="cwShaft" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#342c33"/><stop offset="45%" stop-color="#1f1c26"/><stop offset="100%" stop-color="#14121b"/></linearGradient>
+<linearGradient id="cwWash" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff8830" stop-opacity=".24"/><stop offset="100%" stop-color="#ff8830" stop-opacity="0"/></linearGradient>
+<linearGradient id="cwGoldLine" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#d6ab56" stop-opacity="0"/><stop offset="50%" stop-color="#d6ab56" stop-opacity=".55"/><stop offset="100%" stop-color="#d6ab56" stop-opacity="0"/></linearGradient>
+<linearGradient id="cwFlameOut" x1="0" y1="1" x2="0" y2="0"><stop offset="0%" stop-color="#e84f1d"/><stop offset="100%" stop-color="#ff882b"/></linearGradient>
+<linearGradient id="cwFlameMid" x1="0" y1="1" x2="0" y2="0"><stop offset="0%" stop-color="#ff9c32"/><stop offset="100%" stop-color="#ffd15c"/></linearGradient>
+</defs>
+<circle cx="60" cy="28" r="64" fill="url(#cwGlow)"/>
+<circle cx="60" cy="32" r="34" fill="none" stroke="rgba(214,171,86,.18)" stroke-width="1.1"/>
+<g class="cw-arcs" opacity=".72">
+<path d="M90.6 17.3 A34 34 0 0 1 89 50" fill="none" stroke="#e8b04a" stroke-width="1.6"/>
+<path d="M29.4 46.7 A34 34 0 0 1 31 14" fill="none" stroke="#e8b04a" stroke-width="1.6"/>
+</g>
+<polygon points="12,104 12,96 23,93 25,97 33,94 43,94 43,104" fill="#13121a"/>
+<polygon points="77,104 77,95 88,95 91,92 99,96 108,98 108,104" fill="#13121a"/>
+<polygon points="14,108 26,101 41,99 79,99 96,101 106,108" fill="#0f0e15"/>
+<polygon points="26,101 41,99 79,99 96,101 80,102 40,102" fill="#2b242c"/>
+<rect x="2" y="106.5" width="116" height="1.1" fill="url(#cwGoldLine)"/>
+<polygon points="43,98 47,46 73,46 77,98" fill="url(#cwShaft)"/>
+<polygon points="43,98 47,46 51.5,46 48.5,98" fill="#29232c"/>
+<polygon points="71.5,98 68.5,46 73,46 77,98" fill="#14121b"/>
+<polygon points="45.5,66 47,46 73,46 74.5,66" fill="url(#cwWash)"/>
+<rect x="46.4" y="56" width="27.2" height="1" fill="rgba(6,5,10,.48)"/>
+<rect x="45.6" y="66" width="28.8" height="1" fill="rgba(6,5,10,.48)"/>
+<rect x="44.8" y="76" width="30.4" height="1" fill="rgba(6,5,10,.48)"/>
+<rect x="44" y="86" width="32" height="1" fill="rgba(6,5,10,.48)"/>
+<rect x="40" y="94" width="40" height="4" fill="#1b1721"/>
+<rect x="42" y="90" width="36" height="4" fill="#241e29"/>
+<rect x="42" y="90" width="36" height="1" fill="#382f37"/>
+<polygon points="55.5,98 55.5,91 60,86.5 64.5,91 64.5,98" fill="#08070d"/>
+<rect x="56.5" y="97.5" width="7" height="1.1" fill="#6c341d"/>
+<rect x="49.1" y="76.8" width="2.8" height="6.4" fill="#09070d"/>
+<rect x="49.7" y="77.4" width="1.6" height="5.2" fill="#ff9a3d"/>
+<rect x="50" y="78.4" width="1" height="2.8" fill="#ffd884"/>
+<rect x="68.1" y="60.8" width="2.8" height="6.4" fill="#09070d"/>
+<rect x="68.7" y="61.4" width="1.6" height="5.2" fill="#ff9a3d"/>
+<rect x="69" y="62.4" width="1" height="2.8" fill="#ffd884"/>
+<rect x="53.5" y="58" width="9" height="1.5" fill="#5d4727"/>
+<g class="cw-banner">
+<polygon points="54.5,59.5 61.5,59.5 61.5,79 58,74.8 54.5,79" fill="#6e1f26"/>
+<polygon points="54.5,59.5 56.8,59.5 56.8,76.8 54.5,79" fill="#8c2b31"/>
+<polyline points="54.5,59.5 54.5,79 58,74.8 61.5,79 61.5,59.5" fill="none" stroke="#d6ab56" stroke-width=".85"/>
+</g>
+<line x1="47" y1="50.5" x2="42.5" y2="48.5" stroke="#3b2820" stroke-width="1.6"/>
+<line x1="73" y1="50.5" x2="77.5" y2="48.5" stroke="#3b2820" stroke-width="1.6"/>
+<polygon points="47,48 41,43 79,43 73,48" fill="#2c242b"/>
+<rect x="41" y="43" width="38" height="1.5" fill="#6b4c35"/>
+<rect x="42" y="37" width="6" height="6" fill="#2d252c"/><rect x="42" y="37" width="6" height="1.4" fill="#a86d3c"/>
+<rect x="52" y="37" width="6" height="6" fill="#2d252c"/><rect x="52" y="37" width="6" height="1.4" fill="#a86d3c"/>
+<rect x="62" y="37" width="6" height="6" fill="#2d252c"/><rect x="62" y="37" width="6" height="1.4" fill="#a86d3c"/>
+<rect x="72" y="37" width="6" height="6" fill="#2d252c"/><rect x="72" y="37" width="6" height="1.4" fill="#a86d3c"/>
+<rect x="54" y="38" width="12" height="4" fill="#292129"/>
+<rect x="54" y="38" width="12" height="1.2" fill="#5b4333"/>
+<line x1="54" y1="41" x2="49" y2="32" stroke="#3a323e" stroke-width="1.8"/>
+<line x1="66" y1="41" x2="71" y2="32" stroke="#3a323e" stroke-width="1.8"/>
+<polygon points="48,32 72,32 68,37 52,37" fill="#1b1821" stroke="#4e4452" stroke-width="1.2"/>
+<rect x="50.5" y="30.6" width="19" height="2.2" fill="#ff6f28"/>
+<line x1="51" y1="32.5" x2="68" y2="29.5" stroke="#2c1c16" stroke-width="2.4"/>
+<line x1="52" y1="29.5" x2="69" y2="32.5" stroke="#2c1c16" stroke-width="2.4"/>
+<polygon class="cw-flame-out" points="51.5,32 49.5,26 53.8,18 56.8,21 60,6 63.4,20 66.6,19 70.5,26 68.5,32" fill="url(#cwFlameOut)"/>
+<polygon class="cw-flame-mid" points="54.2,32 53.5,24 57.2,22 60,12.5 63.2,23 66.4,25 65.8,32" fill="url(#cwFlameMid)"/>
+<polygon class="cw-flame-core" points="56.8,32 56.5,27 60,20.5 63.5,27 63.2,32" fill="#fff0b3"/>
+<rect class="cw-spark" x="54" y="27" width="1.9" height="1.9" fill="#ffe394"/>
+<rect class="cw-spark cw-s2" x="64" y="26" width="1.7" height="1.7" fill="#ff9c3b"/>
+<rect class="cw-spark cw-s3" x="58" y="28" width="2" height="2" fill="#ffe394"/>
+<rect class="cw-spark cw-s4" x="67" y="27" width="1.6" height="1.6" fill="#e8b04a"/>
+<rect class="cw-spark cw-s5" x="52" y="26" width="1.7" height="1.7" fill="#e8b04a"/>
+</svg>
+<div class="cw-title">深渊突围</div>
+<div class="cw-sub">正在构筑裂隙世界...</div>
+<div class="cw-bar"><div class="cw-bar-fill"></div></div>
+<div class="cw-hint">守望烽火燃起中</div>
+</div>
 </div>
 <div id="safe"></div>
 <script type="module" src="./app/main.js"></script>

@@ -3,26 +3,27 @@ import { calcSkillCooldown } from '../core/formulas.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SKILLS } from '../data/skills.js';
 import { G } from '../gameplay/state.js';
-import { BAG_CAP, bagUsedCells, heroSkillMaxCharges, swapWeaponSlot } from '../gameplay/inventory.js';
+import { BAG_CAP, bagUsedCells, countBagConsumable, heroSkillMaxCharges, swapWeaponSlot } from '../gameplay/inventory.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { CHARGE_ENTER_T, CHARGE_BURST_DUR, getHeroChargeProgress, getChargePalette } from '../gameplay/hero.js';
+import { tryChannelSweetSpot } from '../gameplay/containers.js';
 import { currentExtractTime } from '../gameplay/raid.js';
 import { triggerHeroDodge, useHealthPotion, useTorch } from '../gameplay/skills.js';
 import {
-  U, ROMAN, safeInsets, isCompact, joyMaxR, isTouchHud,
+  U, ROMAN, safeInsets, isCompact, joyMaxR, isTouchHud, hasOpenModal, toggleInventory,
   triggerBtnFlash, banner, getMoveInput, getJoyWorldDir, getCombatAim, castSlotWithFeedback,
   tryInteract, findNearbyInteract,
 } from './context.js';
 import { addHit, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame, drawRoundSocket } from './primitives.js';
 import { drawPixelOrb } from './orbs.js';
 import { openCampTab } from './camp.js';
-import { hasActiveBuffs, drawBuffRow, drawInteractPrompt } from './hud-desktop.js';
+import { hasActiveBuffs, drawBuffRow, drawInteractPrompt, drawTutorialHint } from './hud-desktop.js';
 
 export function drawVirtualJoystick(ctx) {
   const sf = safeInsets(), padL = sf[0], padB = sf[3];
   const compact = isCompact();
   const j = U._joy;
-  const canShow = G.phase === 'play' && !G.paused && !U.invOpen && !U.forgeOpen && !(G.hero && G.hero.skillChoice);
+  const canShow = G.phase === 'play' && !G.paused && !hasOpenModal();
 
   if (canShow && isTouchHud() && !j.usedOnce && j.hintT > 0 && j.alpha < 0.05) {
     const hx = padL + (compact ? 82 : 104);
@@ -141,6 +142,7 @@ function drawRingProgress(ctx, cx, cy, r, frac, color, opts) {
 export function drawMobileConsole(ctx) {
   const h = G.hero;
   if (!h) return;
+  drawTutorialHint(ctx);
 
   const sf = safeInsets(), padL = sf[0], padR = sf[2], padB = sf[3];
   const compact = isCompact();
@@ -212,7 +214,7 @@ export function drawMobileConsole(ctx) {
 
   const sockY = barY + (compact ? 16 : 19);
   const startX = barX + 10;
-  const pots = h.potions || 0;
+  const pots = Math.max(h.potions || 0, countBagConsumable(h, 'potion'));
   const sx0 = startX;
   drawSocketFrame(ctx, sx0, sockY, uSock, { active: (U._btnFlash.pot || 0) > 0, border: pots > 0 ? '#a14343' : '#3a2d20' });
   drawPxIcon(ctx, 'skPotion', sx0 + uSock * 0.5, sockY + uSock * 0.48, 1.65, pots > 0 ? 1 : 0.35);
@@ -230,8 +232,7 @@ export function drawMobileConsole(ctx) {
     triggerBtnFlash('bag');
     // 营地里背包就是仓库，打开带卖出和投保的仓库面板
     if (G.scene === 'camp') { openCampTab('stash'); return; }
-    U.invOpen = !U.invOpen;
-    if (U.invOpen) U.forgeOpen = false;
+    toggleInventory();
   }, null, { flashId: 'bag', pad: 4 });
 
   const sx2 = startX + 2 * (uSock + uGap);
@@ -245,12 +246,27 @@ export function drawMobileConsole(ctx) {
   drawPxIcon(ctx, 'forge', sx2 + uSock * 0.5, sockY + uSock * 0.5, 1.85, nearForge ? 1 : 0.4);
   addHit(sx2, sockY, uSock, uSock, () => {
     triggerBtnFlash('forge');
-    if (nearForge) { U.forgeOpen = !U.forgeOpen; if (U.forgeOpen) { U.invOpen = false; U.worldMapOpen = false; U.campTab = null; } }
+    if (nearForge) {
+      U.forgeOpen = !U.forgeOpen;
+      if (U.forgeOpen) {
+        U.invOpen = false;
+        U.invConfirm = null;
+        U.invMove = null;
+        U.worldMapOpen = false;
+        U.campTab = null;
+        U.campConfirm = null;
+        U.campMissingSlots = null;
+        U._listScroll = null;
+        U.riftSel = null;
+        U.itemMenu = null;
+      }
+    }
     else addFloater(h.x, h.y + 1.5, h.z, inCamp ? '需靠近灰烬铁砧' : '铁砧只能在营地使用', '#d9984e', 1.0);
   }, null, { flashId: 'forge', pad: 4 });
 
   drawPixelOrb(ctx, 'hp', leftOrbCX, orbCY, orbDia, h.hp, h.maxHp, U._visHp, false);
-  drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.mana, h.maxMana, U._visMana, U.manaDeny > 0);
+  const visStam = clamp((h.stamina || 0) / Math.max(1, h.maxStamina || 100), 0, 1);
+  drawPixelOrb(ctx, 'mp', rightOrbCX, orbCY, orbDia, h.stamina || 0, h.maxStamina || 100, visStam, U.manaDeny > 0);
 
   const wStyle = (h.stats && h.stats.weaponStyle) || 'melee';
   const canChargeStyle = wStyle === 'melee' || wStyle === 'ranged';
@@ -430,21 +446,42 @@ export function drawMobileConsole(ctx) {
   if (ch) {
     const chCol = ch.kind === 'safe' ? '#ff7a48' : '#f2c85b';
     const chProg = clamp(ch.t / Math.max(0.1, ch.dur), 0, 1);
+    let inSweet = false;
+    if (Array.isArray(ch.sweetSpots)) {
+      for (const s of ch.sweetSpots) {
+        if (!s.used && Math.abs(chProg - s.pos) <= s.half) { inSweet = true; break; }
+      }
+    }
     drawRoundSocket(ctx, intCX, intCY, intR, {
       active: true,
-      fillTop: '#332418',
+      fillTop: inSweet ? '#4c3818' : '#332418',
       fillBot: '#120d0a',
-      border: chCol,
+      border: inSweet ? '#ffe26a' : chCol,
       flash: U._btnFlash.interact || 0,
     });
     drawRingProgress(ctx, intCX, intCY, intR + 2.5, chProg, chCol, {
       lineWidth: compact ? 3.2 : 3.6,
       glowTip: true,
     });
+    if (Array.isArray(ch.sweetSpots)) {
+      for (const s of ch.sweetSpots) {
+        if (s.used) continue;
+        const sa = -HPI + clamp(s.pos - s.half, 0, 1) * TAU;
+        const ea = -HPI + clamp(s.pos + s.half, 0, 1) * TAU;
+        ctx.save();
+        ctx.strokeStyle = inSweet ? '#ffffff' : '#ffe26a';
+        ctx.lineWidth = (compact ? 3.2 : 3.6) + (inSweet ? 2 : 1);
+        ctx.beginPath();
+        ctx.arc(intCX, intCY, intR + 2.5, sa, ea);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
     pxText(ctx, Math.max(0, ch.dur - ch.t).toFixed(1), intCX, intCY - 4, 1.0, '#fff0c8', 'center');
-    textC(ctx, ch.kind === 'safe' ? '破解' : '搜刮', intCX, intCY + intR - 9, 9.5, chCol, 'center', '700');
+    textC(ctx, inSweet ? '点!' : (ch.kind === 'safe' ? '破解' : '搜刮'), intCX, intCY + intR - 9, 9.5, inSweet ? '#ffe26a' : chCol, 'center', '700');
     addHit(intCX - intR, intCY - intR, intR * 2, intR * 2, () => {
       triggerBtnFlash('interact');
+      tryChannelSweetSpot();
     }, null, { shape: 'circle', cx: intCX, cy: intCY, r: intR, combatCircle: true, pad: 8, flashId: 'interact' });
   } else if (extracting) {
     const extProg = clamp(1 - G.extracting / currentExtractTime(), 0, 1);

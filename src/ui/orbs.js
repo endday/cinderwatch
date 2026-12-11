@@ -147,7 +147,7 @@ export function drawPixelOrb(ctx, kind, cx, cy, dia, curVal, maxVal, visPct, fla
   const smallOrb = dia <= 60;
   const txt = Math.ceil(curVal) + '/' + Math.ceil(maxVal);
   pxText(ctx, txt, cx, cy - (smallOrb ? 3 : 4), smallOrb ? 1.0 : 1.25, '#f7ebd2', 'center');
-  const sub = kind === 'hp' ? 'LIFE' : 'MANA';
+  const sub = kind === 'hp' ? 'LIFE' : 'STAM';
   pxText(ctx, sub, cx, cy + (smallOrb ? 7 : 9), smallOrb ? 0.85 : 1, kind === 'hp' ? '#f29e98' : '#97cbff', 'center');
   ctx.restore();
 }

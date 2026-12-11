@@ -39,16 +39,26 @@ export function spawnDamageNumber(target, dmg, opts = {}) {
   const isCrit = !!opts.isCrit;
   const isKill = !!opts.isKill;
   const isHero = !!opts.isHero;
+  const eff = opts.eff || null;
   const kind = opts.kind || (isHero ? 'hero' : (isCrit ? 'crit' : 'phys'));
   const val = Math.max(1, Math.round(dmg));
 
   const offX = isHero ? 0 : rr(-0.25, 0.25);
   const offY = isHero ? 1.7 : ((target.hitH || 0.7) + 0.55);
-  const color = isHero
+  let color = isHero
     ? DAMAGE_COLORS.hero
     : (isCrit ? DAMAGE_COLORS.crit : (DAMAGE_COLORS[kind] || DAMAGE_COLORS.phys));
-  const text = isHero ? ('-' + val) : ((isCrit ? '暴击 ' : '') + val);
-  const scale = isHero ? 1.05 : (isCrit ? 1.22 : 0.92);
+  let text = isHero ? ('-' + val) : ((isCrit ? '暴击 ' : '') + val);
+  let scale = isHero ? 1.05 : (isCrit ? 1.22 : 0.92);
+  if (!isHero && eff === 'weak') {
+    color = '#ffe45e';
+    text = '弱点 ' + text;
+    scale = Math.max(scale, 1.18);
+  } else if (!isHero && eff === 'res') {
+    if (!isCrit) color = '#9ea4b0';
+    text = text + ' 抗';
+    scale = Math.min(scale, 0.88);
+  }
 
   const entry = pushFloater({
     x: target.x + offX,
@@ -60,6 +70,8 @@ export function spawnDamageNumber(target, dmg, opts = {}) {
     t: 0,
     dur: 0.95,
     vy: 1.55,
+    vx: isHero ? 0 : rr(-0.55, 0.55),
+    vz: isHero ? 0 : rr(-0.25, 0.25),
     isDmg: true,
     isCrit,
     isKill,
@@ -75,10 +87,17 @@ export function spawnDamageNumber(target, dmg, opts = {}) {
 }
 
 export function updateFloaters(dt) {
+  const dampK = Math.exp(-4.5 * dt);
   for (let i = G.floaters.length - 1; i >= 0; i--) {
     const f = G.floaters[i];
     f.t += dt;
     f.y += (f.vy || 1.55) * dt;
+    if (f.vx || f.vz) {
+      f.x += (f.vx || 0) * dt;
+      f.z += (f.vz || 0) * dt;
+      f.vx *= dampK;
+      f.vz *= dampK;
+    }
     if (f.t >= (f.dur || 0.95)) G.floaters.splice(i, 1);
   }
 }

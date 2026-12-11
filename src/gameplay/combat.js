@@ -4,7 +4,7 @@ import { BUS } from '../core/bus.js';
 import { calcArmorMitigation, calcXpNext } from '../core/formulas.js';
 import { MON, ELITE_AFFIXES, SKEL_EYE, OGRE_EYE, BUG_EYE, EYES } from '../data/monsters.js';
 import { RIFT_KEY, extractTimeOf } from '../data/camp.js';
-import { CAM } from '../render/camera.js';
+import { CAM, pulseCamera } from '../render/camera.js';
 import { FX, lightFlash, fxSparks, fxDust, fxExplosion, fxBolt, fxEmbers, fxTimed, addFlame, removeFlame } from '../render/fx.js';
 import { KIT, SPEC, rigHuman, rigRat, rigSlime, addDebris, shatter } from '../render/rig.js';
 import { rigSpider, rigWolf, rigWraith, rigWisp, rigToad } from '../render/bestiary.js';
@@ -88,20 +88,26 @@ export function performHeroMeleeHit(arcDeg, reachMul, dmgMul, knockMul = 1.0, op
 
   const rx = Math.cos(CAM.yaw), rz = -Math.sin(CAM.yaw);
   const se = Math.sin(CAM.elev), ux = -se * Math.sin(CAM.yaw), uz = -se * Math.cos(CAM.yaw);
-  const rot = Math.atan2(fx * ux + fz * uz, fx * rx + fz * rz);
+  const combo = opts.combo || 0;
+  const isFinisher = !opts.charged && combo === 3;
+  const rot = Math.atan2(fx * ux + fz * uz, fx * rx + fz * rz) + (combo === 2 ? 0.52 : (isFinisher ? -0.22 : 0));
   const isFire = h.stats.fireDmg > 0.1 || h.stats.powers.has('ember');
   const isStorm = h.stats.shockDmg > 0.1 || h.stats.powers.has('storm');
   const isFrost = h.stats.frostDmg > 0.1 || h.stats.powers.has('frost');
-  const sr = opts.charged ? 3.0 : (isFire ? 2.8 : isStorm ? 1.1 : isFrost ? 0.9 : 2.3);
-  const sg = opts.charged ? 1.9 : (isFire ? 1.25 : isStorm ? 1.8 : isFrost ? 1.9 : 2.15);
-  const sb = opts.charged ? 0.4 : (isFire ? 0.35 : isStorm ? 2.9 : isFrost ? 2.7 : 1.75);
-  const sz = reach * (arcDeg > 240 ? 2.05 : 1.55);
-  fxTimed(7, h.x + fx * (arcDeg > 240 ? 0.1 : 0.7), h.y + 0.9, h.z + fz * (arcDeg > 240 ? 0.1 : 0.7), sz, sz, sr, sg, sb, 0.95, 0.22, { rot });
+  const br = isFinisher ? 1.18 : 1.0;
+  const sr = (opts.charged ? 3.0 : (isFire ? 2.8 : isStorm ? 1.1 : isFrost ? 0.9 : 2.3)) * br;
+  const sg = (opts.charged ? 1.9 : (isFire ? 1.25 : isStorm ? 1.8 : isFrost ? 1.9 : 2.15)) * br;
+  const sb = (opts.charged ? 0.4 : (isFire ? 0.35 : isStorm ? 2.9 : isFrost ? 2.7 : 1.75)) * br;
+  const sz = reach * (arcDeg > 240 ? 2.05 : 1.55) * (isFinisher ? 1.18 : (combo === 2 ? 1.05 : 1.0));
+  fxTimed(7, h.x + fx * (arcDeg > 240 ? 0.1 : 0.7), h.y + 0.9, h.z + fz * (arcDeg > 240 ? 0.1 : 0.7), sz, sz, sr, sg, sb, isFinisher ? 1.0 : 0.95, 0.22, { rot });
   if (opts.charged) {
     lightFlash(h.x + fx * 0.9, h.y + 1.0, h.z + fz * 0.9, 0xffc864, 340, 0.28, 14);
     fxSparks(h.x + fx * 0.9, h.y + 0.95, h.z + fz * 0.9, 14, 5.2, sr, sg, sb, { size: 0.065, grav: 5, life: 0.55 });
+  } else if (isFinisher) {
+    lightFlash(h.x + fx * 0.85, h.y + 0.95, h.z + fz * 0.85, 0xffe296, 200, 0.18, 10);
+    fxSparks(h.x + fx * 0.85, h.y + 0.9, h.z + fz * 0.85, 8, 4.2, sr, sg, sb, { size: 0.055, grav: 6, life: 0.42 });
   }
-  BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: opts.charged ? 0.95 : 0.75, p: rnd() });
+  BUS.emit('sfx', { name: 'slash', x: h.x, z: h.z, gain: opts.charged ? 0.95 : (isFinisher ? 0.88 : 0.75), p: isFinisher ? 0.25 : (combo === 2 ? 0.78 : rnd()) });
 
   breakChestsAround(h.x + fx * (arcDeg > 240 ? 0 : 0.8), h.z + fz * (arcDeg > 240 ? 0 : 0.8), reach);
 
@@ -226,7 +232,24 @@ export function findNearestMonster(maxDist = 14) {
 
 export function hitHero(dmg, kx, kz, opts = {}) {
   const h = G.hero;
-  if (!h || h.dead || h.invuln > 0 || h.skillChoice || G.phase !== 'play') return;
+  if (!h || h.dead || h.skillChoice || G.phase !== 'play') return;
+  if (h.invuln > 0) {
+    if (h.dodgeT > 0 && (h.perfectDodgeCd || 0) <= 0 && G.scene === 'raid' && !opts.noPerfectDodge) {
+      h.perfectDodgeCd = 0.45;
+      h.stamina = Math.min(h.maxStamina || 100, (h.stamina || 0) + 20);
+      h.staminaExhausted = false;
+      if (h.buffs) h.buffs.counter = 2.4;
+      G.hitstop = Math.max(G.hitstop || 0, 0.048);
+      pulseCamera(0.05);
+      FX.shake = Math.min(0.85, FX.shake + 0.16);
+      fxTimed(4, h.x, h.y + 0.12, h.z, 3.6, 3.6, 0.6, 2.3, 2.9, 0.9, 0.3, { ground: true, grow: 1.4 });
+      fxSparks(h.x, h.y + 0.9, h.z, 12, 4.8, 0.7, 2.3, 3.0, { size: 0.055, grav: 4, life: 0.45 });
+      lightFlash(h.x, h.y + 1.0, h.z, 0x6af2ff, 260, 0.22, 12);
+      BUS.emit('sfx', { name: 'perfectDodge', x: h.x, z: h.z, gain: 0.85, p: 0.5 });
+      addFloater(h.x, h.y + 2.05, h.z, '极限闪避! +20耐', '#7af4ff', 1.2);
+    }
+    return;
+  }
 
   // V1.3 9.1：撤离读条受击不直接归零——普通受击倒退 1.5 秒进度，重击/击退才打断
   if (G.extracting > 0) {
@@ -265,6 +288,8 @@ export function hitHero(dmg, kx, kz, opts = {}) {
   }
   if (blockedFront) {
     h._blockCount = (h._blockCount || 0) + 1;
+    BUS.emit('sfx', { name: 'shieldBlock', x: h.x, z: h.z, gain: 0.78, p: rnd() });
+    fxSparks(h.x, h.y + 1.0, h.z, 6, 3.6, 1.4, 2.0, 2.8, { size: 0.05, grav: 7 });
     if (powers.has('set_guard_4')) {
       h.buffs.freeShove = true;
     }
@@ -314,7 +339,7 @@ export function hitHero(dmg, kx, kz, opts = {}) {
     const kbMul = 1 - clamp((h.stats && h.stats.kbResist) || 0, 0, 0.85);
     h.vx += (kx || 0) * 3.8 * kbMul;
     h.vz += (kz || 0) * 3.8 * kbMul;
-    BUS.emit('sfx', { name: 'clash', x: h.x, z: h.z, gain: 0.8, p: rnd() });
+    if (!blockedFront) BUS.emit('sfx', { name: 'clash', x: h.x, z: h.z, gain: 0.8, p: rnd() });
     spawnDamageNumber(h, taken, { isHero: true });
   }
 
@@ -480,6 +505,12 @@ export function hitArpgMonster(m, rawDmg, kind, dx, dz, bonusCrit = 0, opts = {}
     trickAdd += (h.buffs.shadowstepBonus || 0.5);
     h.buffs.shadowstep = 0;
   }
+  let usedCounter = false;
+  if (h && h.buffs && h.buffs.counter > 0 && !opts.dot && !opts.reflect) {
+    trickAdd += 0.35;
+    h.buffs.counter = 0;
+    usedCounter = true;
+  }
   if (wasOutOfCombat && h && h.stats && h.stats.firstStrikeDmg > 0) {
     trickAdd += h.stats.firstStrikeDmg;
   }
@@ -525,22 +556,79 @@ export function hitArpgMonster(m, rawDmg, kind, dx, dz, bonusCrit = 0, opts = {}
     }
   }
 
-  // V1.3 防御：重甲物理减免受 armorPen 削减；驻守者/精英正面盾受破城者豁免
+  // V1.3 4 态护甲（无甲/骸骨/重甲/幽灵）+ 武器涂油与元素抗性弱点
   const isPhys = kind === 'sword' || kind === 'blunt' || kind === 'pierce' || !kind;
-  const isHeavyArmor = m.def.armorType === 'heavy' || (m.def.armor && m.def.armor < 0.9);
-  if (isPhys && isHeavyArmor) {
-    const baseRed = isHeavy ? 0.225 : 0.45;
+  const aType = (m.def && m.def.armorType) || ((m.def && m.def.armor && m.def.armor < 0.9) ? 'heavy' : 'none');
+  let physBaseRed = 0;
+  if (isPhys) {
+    if (aType === 'heavy') physBaseRed = kind === 'blunt' ? 0.15 : 0.45;
+    else if (aType === 'bone') physBaseRed = kind === 'blunt' ? 0 : (kind === 'pierce' ? 0.35 : 0.25);
+    else if (aType === 'ghost') physBaseRed = 0.50;
+  }
+  if (physBaseRed > 0) {
+    const baseRed = isHeavy ? physBaseRed * 0.5 : physBaseRed;
     const red = Math.max(0, baseRed * (1 - ((h && h.stats && h.stats.armorPen) || 0)));
     dmg *= (1 - red);
   }
+
+  let eff = (isPhys && aType === 'ghost' && !isHeavy) ? 'res' : null;
+  const atkElem = (kind === 'fire' || kind === 'blast') ? 'fire' : (kind === 'shock' ? 'shock' : (kind === 'frost' ? 'frost' : null));
+  if (atkElem && m.def) {
+    if (m.def.weak === atkElem) { dmg *= 1.45; eff = 'weak'; }
+    else if (m.def.res === atkElem) { dmg *= 0.60; eff = 'res'; }
+  }
+
+  let bonusElemKind = null;
+  if (isPhys && h && !opts.dot && !opts.reflect) {
+    const critPart = isCrit ? (h.stats ? h.stats.critMul : 1.75) : 1.0;
+    const preMit = rawDmg * (1 + trickAdd) * critPart;
+    const oilElem = (h.buffs && h.buffs.oilT > 0) ? h.buffs.oilElem : null;
+    if (oilElem) {
+      let oilDmg = preMit * 0.25;
+      if (m.def && m.def.weak === oilElem) { oilDmg *= 1.45; eff = 'weak'; }
+      else if (m.def && m.def.res === oilElem) { oilDmg *= 0.60; if (!eff) eff = 'res'; }
+      dmg += oilDmg;
+      bonusElemKind = oilElem;
+      if (oilElem === 'frost') {
+        m.slowF = Math.max(m.slowF || 0, 0.35);
+        m.slowT = Math.max(m.slowT || 0, 1.6);
+      }
+    }
+    const wp = h.equip && h.equip.weapon;
+    if (wp) {
+      const wpElemList = [['fire', wp.fireDmg || 0], ['shock', wp.shockDmg || 0], ['frost', wp.frostDmg || 0]];
+      for (const [ek, ev] of wpElemList) {
+        if (ev <= 0) continue;
+        let eDmg = preMit * 0.50 * ev;
+        if (m.def && m.def.weak === ek) { eDmg *= 1.45; eff = 'weak'; }
+        else if (m.def && m.def.res === ek) { eDmg *= 0.60; if (!eff) eff = 'res'; }
+        dmg += eDmg;
+        if (!bonusElemKind) bonusElemKind = ek;
+      }
+    }
+  }
   const hasFrontShield = (m.role === 'guardian' || m.role === 'elite') && (m.shieldBreakT || 0) <= 0;
+  let shieldBrokenNow = false;
+  let shieldBlockedNow = false;
   if (hasFrontShield && !isBackstab && !opts.ignoreFrontShield && isAttackFromFront(m, fromX, fromZ)) {
     if (isHeavy) {
       m.shieldBreakT = 2.0;
-      addFloater(m.x, m.y + m.hitH + 0.7, m.z, '破盾!', '#ffe078', 1.15);
+      shieldBrokenNow = true;
+      G.hitstop = Math.max(G.hitstop || 0, 0.058);
+      pulseCamera(0.065);
+      FX.shake = Math.min(0.95, FX.shake + 0.25);
+      fxTimed(4, m.x, m.y + 0.14, m.z, 3.8, 3.8, 2.8, 2.2, 0.8, 0.9, 0.35, { ground: true, grow: 1.5 });
+      fxSparks(m.x, m.y + m.hitH, m.z, 14, 5.2, 3.0, 2.3, 0.8, { size: 0.06, grav: 6, life: 0.5 });
+      lightFlash(m.x, m.y + m.hitH, m.z, 0xffd666, 280, 0.24, 12);
+      BUS.emit('sfx', { name: 'shieldBreak', x: m.x, z: m.z, gain: 0.9, p: 0.6 });
+      addFloater(m.x, m.y + m.hitH + 0.7, m.z, '破盾!', '#ffe078', 1.18);
     } else {
       const shieldRed = (kind === 'pierce' || kind === 'arrow') ? 0.70 : 0.50;
       dmg *= (1 - shieldRed);
+      shieldBlockedNow = true;
+      fxSparks(m.x, m.y + m.hitH, m.z, 7, 3.8, 1.5, 2.1, 2.8, { size: 0.05, grav: 8, life: 0.38 });
+      BUS.emit('sfx', { name: 'shieldBlock', x: m.x, z: m.z, gain: 0.78, p: rnd() });
+      addFloater(m.x, m.y + m.hitH + 0.65, m.z, '格挡!', '#8ecaff', 0.98);
     }
   }
 
@@ -593,11 +681,25 @@ export function hitArpgMonster(m, rawDmg, kind, dx, dz, bonusCrit = 0, opts = {}
 
   const dmgKind = (kind === 'blast' || kind === 'fire') ? 'fire'
     : (kind === 'shock' ? 'storm'
-    : (kind === 'frost' ? 'frost' : 'phys'));
-  spawnDamageNumber(m, dmg, { isCrit: isCrit || isBackstab, kind: dmgKind, isKill: m.hp <= 0 });
+    : (kind === 'frost' ? 'frost'
+    : (bonusElemKind === 'shock' ? 'storm' : (bonusElemKind || 'phys'))));
+  spawnDamageNumber(m, dmg, { isCrit: isCrit || isBackstab, kind: dmgKind, isKill: m.hp <= 0, eff });
+  if (usedCounter) addFloater(m.x, m.y + m.hitH + 1.0, m.z, '反击!', '#7af4ff', 1.15);
+
+  if (isBackstab && isCharged) {
+    G.hitstop = Math.max(G.hitstop || 0, 0.068);
+    pulseCamera(0.075);
+  } else if (isBackstab || isCrit) {
+    G.hitstop = Math.max(G.hitstop || 0, 0.048);
+    pulseCamera(0.05);
+  } else if (isHeavy && !shieldBrokenNow && !opts.dot && !opts.reflect) {
+    G.hitstop = Math.max(G.hitstop || 0, 0.042);
+    pulseCamera(0.04);
+  }
 
   fxSparks(m.x, m.y + m.hitH, m.z, isCrit || isBackstab ? 9 : 4, isCrit ? 5.0 : 3.4, isCrit ? 3.2 : 2.5, isCrit ? 2.4 : 1.7, 0.7, { size: 0.055, grav: 8 });
-  if (isCrit || isBackstab) BUS.emit('sfx', { name: 'clash', x: m.x, z: m.z, gain: 0.75, p: 0.8 });
+  if (isBackstab) BUS.emit('sfx', { name: 'backstab', x: m.x, z: m.z, gain: 0.85, p: 0.7 });
+  else if (isCrit && !shieldBlockedNow) BUS.emit('sfx', { name: 'clash', x: m.x, z: m.z, gain: 0.75, p: 0.8 });
 
   if (m.hp <= 0) killArpgMonster(m, kind, dx, dz, { isBackstab });
   return dmg;
@@ -608,11 +710,25 @@ export function killArpgMonster(m, kind, dx, dz, opts = {}) {
   if (def.boss) {
     m.dying = 1.65; m.hp = 0; G.slowmo = 1.25;
     BUS.emit('sfx', { name: 'roar', x: m.x, z: m.z, gain: 1.1, p: 1 });
+    BUS.emit('ui:soundCue', { x: m.x, z: m.z, kind: 'boss', color: '#ff7043', dur: 2.0 });
     return;
   }
 
   G.slain++;
   if (m.countsForFloor) G.floorSlain++;
+  if (m.elite || m.role === 'elite') {
+    G.hitstop = Math.max(G.hitstop || 0, 0.065);
+    pulseCamera(0.07);
+    FX.shake = Math.min(1.0, FX.shake + 0.32);
+  }
+  G.streak = ((G.streakT || 0) > 0 ? (G.streak || 0) : 0) + 1;
+  G.streakT = 6.0;
+  if (G.scene === 'raid' && G.streak >= 2) {
+    const sTxt = G.streak === 2 ? '双杀!' : (G.streak === 3 ? '三连斩!' : (G.streak === 4 ? '势不可挡!' : ('清场大师! x' + G.streak)));
+    const sCol = G.streak >= 5 ? '#ff5c5c' : (G.streak === 4 ? '#ff7f47' : (G.streak === 3 ? '#ffb347' : '#ffe26a'));
+    const sSc = G.streak >= 5 ? 1.34 : (G.streak === 4 ? 1.28 : (G.streak === 3 ? 1.22 : 1.15));
+    addFloater(m.x, m.y + m.hitH + 1.15, m.z, sTxt, sCol, sSc);
+  }
   if (G.raidLog) {
     if (m.role === 'scavenger') G.raidLog.scavengers = (G.raidLog.scavengers || 0) + 1;
     if (m.role === 'guardian' || m.role === 'elite') G.raidLog.guardians = (G.raidLog.guardians || 0) + 1;
@@ -686,8 +802,11 @@ export function killArpgMonster(m, kind, dx, dz, opts = {}) {
     }
   }
 
-  // V1.3 6.11：驻守者和守箱精英死后留下可搜刮尸体（读条 1.5s）；拾荒者/游荡者直接掉少量金币和 1 份材料
-  if (m.role === 'guardian' || m.role === 'elite') {
+  // V1.3 6.11：拦截波怪只掉极少金币，防刷装备；驻守者/守箱精英留可搜刮尸体；拾荒者/游荡者掉金币和 1 份材料
+  if (m.isAmbush) {
+    if (G.raidLog) G.raidLog.ambushKills = (G.raidLog.ambushKills || 0) + 1;
+    dropArpgCoins(m.x, m.y + 0.4, m.z, Math.round(rr(3, 7)), 1);
+  } else if (m.role === 'guardian' || m.role === 'elite') {
     G.corpses.push({
       x: m.x, y: m.y, z: m.z,
       role: m.role,

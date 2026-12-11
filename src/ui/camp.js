@@ -1,11 +1,14 @@
 // 搜打撤的界面：仓库、基地升级和悬赏面板、出发门与裂隙菜单、撤离读条、结算画面。
 import { clamp } from '../core/util.js';
+import { calcXpNext } from '../core/formulas.js';
 import { BUS } from '../core/bus.js';
 import { RARITY, SLOT_NAME, EQUIP_SLOTS, DATA_SOURCES } from '../data/items.js';
 import { OPEN_DATA_META, OPEN_DATA_LICENSES } from '../data/license.js';
 import {
   BASE_UPGRADES, upgradeCost, stashCapOf, BOUNTY_SLOTS, BOUNTY_REROLL, insuranceCost, PIONEER_PERKS, RIFT_KEY,
+  SHOP_SUPPLIES, SHOP_REROLL_COST, SEAL_SHARD_REWARD, SEAL_BONUS_GOLD, SEAL_BONUS_XP,
 } from '../data/camp.js';
+import { RAID_MAPS, RAID_MAP_ORDER, TURBULENCE_META, isMapUnlocked, getRaidMap } from '../data/maps.js';
 import { G, CAMP } from '../gameplay/state.js';
 import {
   itemDisplayName, itemStatRows, salvageValue, BAG_CAP, itemBaseSize, bagUsedCells,
@@ -16,9 +19,10 @@ import {
   equipFromStash, unequipToStash, sellFromStash, sellAllJunkInStash, restoreLastLoadout,
   buyUpgrade, setStartFloor, departRaid, returnToCamp, stashFree, bountyDef, bountyDesc,
   rerollBounties, insureEquipped, equipSkillToSlot,
+  buySupply, buyShopGear, rerollShop, ensureShopStock, insureAllCost, insureAllEquipped, selectRaidMap,
 } from '../gameplay/camp.js';
 import { currentQuest } from '../gameplay/quests.js';
-import { riftOptions, beginExtract, useRiftDeep, formatClock, raidLeft, currentExtractTime } from '../gameplay/raid.js';
+import { riftOptions, beginExtract, useRiftDeep, formatClock, raidLeft, currentExtractTime, SEAL_HOLD_TIME } from '../gameplay/raid.js';
 import { U, safeInsets, isCompact, isTouchHud, openItemMenu, itemIconName } from './context.js';
 import {
   addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame,
@@ -28,10 +32,12 @@ import {
 const SLOTS = EQUIP_SLOTS;
 const CAMP_TABS = [
   { id: 'stash', label: '仓库' },
+  { id: 'shop', label: '商人' },
   { id: 'bounty', label: '悬赏' },
   { id: 'upgrade', label: '升级' },
   { id: 'license', label: '许可' },
 ];
+const mapNameOf = id => (id === 'turbulence' ? TURBULENCE_META.name : getRaidMap(id).name);
 const STASH_FILTERS = [
   { id: 'all', label: '全部' },
   { id: 'weapon', label: '武器' },
@@ -60,10 +66,20 @@ const itemColor = it => (it && RARITY[it.rarity] ? RARITY[it.rarity].color : '#d
 // 站在裂隙旁时看到的悬赏进度：已入库的进度加上这一局到目前的成绩。
 function bountyLine() {
   const L = G.raidLog || {}, h = G.hero;
+  const allItems = h ? (h.bag || []).concat(h.safe || []).filter(Boolean) : [];
   const live = {
-    kills: Math.max(0, G.slain), boxes: L.boxes || 0, boss: L.boss || 0, keyExit: L.keyExit || 0, floor: G.level + 1,
-    gold: G.raidGold, raids: 0,
-    junk: h ? (h.bag || []).concat(h.safe || []).filter(it => it && it.slot === 'junk').length : 0,
+    kills: Math.max(0, G.slain),
+    guardians: L.guardians || 0,
+    backstabs: L.backstabs || 0,
+    visitedRed: L.visitedRed || 0,
+    boxes: L.boxes || 0,
+    boss: L.boss || 0,
+    keyExit: L.keyExit || 0,
+    floor: G.level + 1,
+    gold: G.raidGold,
+    raids: 0,
+    junk: allItems.filter(it => it.slot === 'junk').length,
+    legendaryGear: allItems.filter(it => it.rarity === 'legendary' && it.slot !== 'quest').length,
   };
   return (CAMP.bounties || []).map(b => {
     const def = bountyDef(b);
@@ -83,13 +99,13 @@ function button(ctx, x, y, w, h, label, fn, o = {}) {
     glow: !!o.primary,
   });
   textC(ctx, label, x + w * 0.5, y + h * 0.5, o.size || 12.5, !on ? '#6f6353' : (o.primary ? '#ffe394' : '#e6d5b2'), 'center', '700');
-  if (on) addHit(x, y, w, h, fn);
+  if (on) addHit(x, y, w, h, fn, null, o.pad ? { pad: o.pad } : null);
 }
 
 function closeButton(ctx, cx, cy, fn) {
   drawSocketFrame(ctx, cx, cy, 24, { active: isHover(cx, cy, 24, 24) });
   pxText(ctx, 'X', cx + 12, cy + 6, 1.15, '#e8c488', 'center');
-  addHit(cx, cy, 24, 24, fn);
+  addHit(cx, cy, 24, 24, fn, null, { close: true, pad: 7 });
 }
 
 function dimScreen(ctx, r, g, b, a) {
@@ -122,18 +138,26 @@ export function openCampTab(tab) {
   U.campConfirm = null;
   U.campMissingSlots = null;
   U.licenseScroll = 0;
+  U._listScroll = null;
+  U.itemMenu = null;
   if (U.campTab) {
     U.invOpen = false;
+    U.invConfirm = null;
+    U.invMove = null;
     U.forgeOpen = false;
     U.worldMapOpen = false;
+    U.riftSel = null;
+    U.lootTarget = null;
+    U.lootSel = null;
+    U.lootScroll = 0;
   }
   click();
 }
 
 function drawCampHeaderTabs(ctx, px, py, pw, activeTab) {
   const tight = U.W < 760;
-  let tx = px + (tight ? 86 : 112);
-  const bw = tight ? 42 : 48, bh = 24, by = py + 10;
+  let tx = px + (tight ? 72 : 102);
+  const bw = tight ? 38 : 46, bh = 24, by = py + 10;
   for (const tb of CAMP_TABS) {
     const on = activeTab === tb.id;
     const hov = isHover(tx, by, bw, bh);
@@ -150,6 +174,8 @@ function drawCampHeaderTabs(ctx, px, py, pw, activeTab) {
         U.campScroll = 0;
         U.campConfirm = null;
         U.campMissingSlots = null;
+        U._listScroll = null;
+        U.itemMenu = null;
         click();
       }
     });
@@ -162,10 +188,12 @@ export function drawCampPanel(ctx) {
   const tab = U.campTab;
   if (!tab || G.scene !== 'camp' || !G.hero) return;
   dimScreen(ctx, 4, 3, 7, 0.74);
+  addHit(0, 0, U.W, U.H, () => openCampTab(null));
   const sf = safeInsets();
   const pw = Math.min(900, U.W - sf[0] - sf[2] - 20), ph = Math.min(500, U.H - sf[1] - sf[3] - 16);
   const px = sf[0] + (U.W - sf[0] - sf[2] - pw) * 0.5, py = sf[1] + (U.H - sf[1] - sf[3] - ph) * 0.5;
   drawGothicPanel(ctx, px, py, pw, ph, { border: '#a37736', glow: true, cornerSize: 10 });
+  addHit(px, py, pw, ph, () => {});
   const ly = py + 44, lh = ph - 56;
   const tight = U.W < 760;
 
@@ -193,16 +221,22 @@ export function drawCampPanel(ctx) {
     }
     const rowStep = tight ? 16 : 18;
     const visLines = Math.max(4, Math.floor((lh - 42) / rowStep));
-    U.licenseScroll = clamp(U.licenseScroll | 0, 0, Math.max(0, lines.length - visLines));
+    const maxScroll = Math.max(0, lines.length - visLines);
+    U.licenseScroll = clamp(U.licenseScroll | 0, 0, maxScroll);
+    U._scrollArea = maxScroll > 0 ? { kind: 'license', x: rx, y: ly + 4, w: rw, h: lh - 32, step: rowStep, max: maxScroll } : null;
     for (let i = 0; i < visLines; i++) {
       const ln = lines[U.licenseScroll + i];
       if (!ln) break;
       textC(ctx, ln.text, rx + 14, ly + 16 + i * rowStep, ln.size, ln.color, 'left', ln.bold ? '700' : '400');
     }
     const page = isTouchHud() ? 5 : 2;
-    button(ctx, rx + 12, ly + lh - 26, 36, 22, '▲', () => { U.licenseScroll -= page; }, { enabled: U.licenseScroll > 0, size: 10 });
-    button(ctx, rx + rw - 48, ly + lh - 26, 36, 22, '▼', () => { U.licenseScroll += page; }, { enabled: U.licenseScroll < lines.length - visLines, size: 10 });
-    textC(ctx, '滚轮或 ▲▼ 翻阅完整 CC-BY 4.0 / ORC / MIT / OGL 1.0a 归属声明', rx + rw * 0.5, ly + lh - 15, 9.5, '#8f826c', 'center');
+    button(ctx, rx + 12, ly + lh - 26, 36, 22, '▲', () => { U.licenseScroll -= page; }, { enabled: U.licenseScroll > 0, size: 10, pad: 5 });
+    button(ctx, rx + rw - 48, ly + lh - 26, 36, 22, '▼', () => { U.licenseScroll += page; }, { enabled: U.licenseScroll < lines.length - visLines, size: 10, pad: 5 });
+    textC(
+      ctx,
+      isTouchHud() ? '上下滑动或点 ▲▼ 翻阅完整 CC-BY 4.0 / ORC / MIT / OGL 1.0a 归属声明' : '滚轮或 ▲▼ 翻阅完整 CC-BY 4.0 / ORC / MIT / OGL 1.0a 归属声明',
+      rx + rw * 0.5, ly + lh - 15, 9.5, '#8f826c', 'center'
+    );
     return;
   }
 
@@ -213,30 +247,34 @@ export function drawCampPanel(ctx) {
     closeButton(ctx, px + pw - 32, py + 10, () => openCampTab(null));
     const q = currentQuest();
     const rx = px + 14, rw = pw - 28;
+    const tightH = lh < 290;
+    const qH = tightH ? 42 : 54;
     // 主线任务栏置顶
-    drawGothicPanel(ctx, rx, ly, rw, 54, { border: '#d6ab56', glow: !!q, noRivets: true });
+    drawGothicPanel(ctx, rx, ly, rw, qH, { border: '#d6ab56', glow: !!q, noRivets: true });
     if (q) {
-      textC(ctx, '主线第 ' + (CAMP.questIdx + 1) + ' 环 · ' + q.title, rx + 14, ly + 17, 13, '#ffe28a', 'left', '700');
-      textC(ctx, q.desc, rx + 14, ly + 37, 11.5, '#e6d5b2', 'left');
+      textC(ctx, '主线第 ' + (CAMP.questIdx + 1) + ' 环 · ' + q.title, rx + 14, ly + (tightH ? 13 : 17), tightH ? 12 : 13, '#ffe28a', 'left', '700');
+      textC(ctx, q.desc, rx + 14, ly + (tightH ? 29 : 37), tightH ? 10.5 : 11.5, '#e6d5b2', 'left');
     } else {
-      textC(ctx, '✦ 第一期主线（前两章 9 环）已全部完成！', rx + 14, ly + 27, 13, '#8ff2c0', 'left', '700');
+      textC(ctx, '✦ 第一期主线（前两章 9 环）已全部完成！', rx + 14, ly + qH * 0.5, 13, '#8ff2c0', 'left', '700');
     }
     const list = CAMP.bounties || [];
-    const listTopY = ly + 62;
-    const rowH = Math.min(76, Math.floor((lh - 118) / Math.max(1, BOUNTY_SLOTS)));
+    const listTopY = ly + qH + 6;
+    const rowH = Math.min(76, Math.floor(((py + ph - 50) - listTopY) / Math.max(1, BOUNTY_SLOTS)));
+    const cardH = Math.max(36, rowH - 6);
     for (let i = 0; i < list.length; i++) {
       const b = list[i], def = bountyDef(b);
       const ry = listTopY + i * rowH;
-      drawGothicPanel(ctx, rx, ry, rw, rowH - 8, { border: '#4e3b24', noRivets: true });
-      textC(ctx, def.name, rx + 14, ry + 18, 13, '#f0d89e', 'left', '700');
-      textC(ctx, bountyDesc(b), rx + 96, ry + 18, 11.5, '#cbb994', 'left');
-      textC(ctx, '赏金 ' + b.pay + ' 金', rx + rw - 14, ry + 18, 12, '#f2c85b', 'right', '700');
-      const bx2 = rx + 14, by2 = ry + 32, bw2 = rw - 28, bh2 = 10;
+      drawGothicPanel(ctx, rx, ry, rw, cardH, { border: '#4e3b24', noRivets: true });
+      const titleY = ry + (cardH < 50 ? 12 : 18);
+      textC(ctx, def.name, rx + 14, titleY, cardH < 50 ? 12 : 13, '#f0d89e', 'left', '700');
+      textC(ctx, bountyDesc(b), rx + 96, titleY, cardH < 50 ? 10.5 : 11.5, '#cbb994', 'left');
+      textC(ctx, '赏金 ' + b.pay + ' 金', rx + rw - 14, titleY, cardH < 50 ? 11 : 12, '#f2c85b', 'right', '700');
+      const bx2 = rx + 14, by2 = ry + (cardH < 50 ? 23 : 32), bw2 = rw - 28, bh2 = cardH < 50 ? 7 : 10;
       ctx.fillStyle = '#09070b';
       ctx.fillRect(bx2, by2, bw2, bh2);
       ctx.fillStyle = '#c7933e';
       ctx.fillRect(bx2 + 1, by2 + 1, Math.max(0, (bw2 - 2) * Math.min(1, b.prog / b.target)), bh2 - 2);
-      textC(ctx, b.prog + ' / ' + b.target, bx2 + bw2 * 0.5, by2 + bh2 + 12, 10.5, '#e6d5b2', 'center', '600');
+      textC(ctx, b.prog + ' / ' + b.target, bx2 + bw2 * 0.5, ry + (cardH < 50 ? 36 : by2 - ry + bh2 + 12), cardH < 50 ? 9.5 : 10.5, '#e6d5b2', 'center', '600');
     }
     textC(ctx, '主线和悬赏均需活着撤离才算完成，在结算时自动领赏。', px + 34, py + ph - 30, 10.5, '#8f826c', 'left');
     button(ctx, px + pw - 14 - 180, py + ph - 46, 180, 32, '换一批 · ' + BOUNTY_REROLL + ' 金', () => { rerollBounties(); }, { enabled: CAMP.gold >= BOUNTY_REROLL });
@@ -248,21 +286,48 @@ export function drawCampPanel(ctx) {
     drawCampHeaderTabs(ctx, px, py, pw, tab);
     textC(ctx, '金币 ' + CAMP.gold, px + pw - 48, py + 22, 11.5, '#f2c85b', 'right', '700');
     closeButton(ctx, px + pw - 32, py + 10, () => openCampTab(null));
-    const rowH = Math.min(48, Math.floor((lh - 12) / BASE_UPGRADES.length));
     const rx = px + 14, rw = pw - 28;
-    for (let i = 0; i < BASE_UPGRADES.length; i++) {
-      const def = BASE_UPGRADES[i], lv = CAMP.up[def.id] || 0;
-      const ry = ly + i * rowH;
-      drawGothicPanel(ctx, rx, ry, rw, rowH - 6, { border: '#4e3b24', noRivets: true });
-      textC(ctx, def.name, rx + 12, ry + (rowH - 6) * 0.34, 12, '#f0d89e', 'left', '700');
-      textC(ctx, 'Lv.' + lv + '/' + def.max, rx + 150, ry + (rowH - 6) * 0.34, 11, lv >= def.max ? '#ffd466' : '#bfae8c', 'left', '600');
-      textC(ctx, def.per, rx + 12, ry + (rowH - 6) * 0.72, 10.5, '#a89c86', 'left');
-      const bw = 132, bx = rx + rw - bw - 10;
-      if (lv >= def.max) {
-        button(ctx, bx, ry + 6, bw, rowH - 18, '已满级', () => {}, { enabled: false });
-      } else {
-        const cost = upgradeCost(def, lv);
-        button(ctx, bx, ry + 6, bw, rowH - 18, '升级 · ' + cost + ' 金', () => { buyUpgrade(def.id); }, { enabled: CAMP.gold >= cost, primary: true });
+    if (lh < 340) {
+      const colGap = 8;
+      const colW = Math.floor((rw - colGap) * 0.5);
+      const rows = Math.ceil(BASE_UPGRADES.length / 2);
+      const rowH = Math.floor((lh - 22) / rows);
+      const cardH = rowH - 5;
+      for (let i = 0; i < BASE_UPGRADES.length; i++) {
+        const def = BASE_UPGRADES[i], lv = CAMP.up[def.id] || 0;
+        const col = i % 2, row = Math.floor(i / 2);
+        const sx = rx + col * (colW + colGap);
+        const ry = ly + row * rowH;
+        drawGothicPanel(ctx, sx, ry, colW, cardH, { border: '#4e3b24', noRivets: true });
+        const bw = Math.min(108, Math.floor(colW * 0.42));
+        const bh = Math.max(22, Math.min(28, cardH - 12));
+        const bx = sx + colW - bw - 8, by = ry + (cardH - bh) * 0.5;
+        textC(ctx, def.name, sx + 10, ry + cardH * 0.34, 11.5, '#f0d89e', 'left', '700');
+        textC(ctx, 'Lv.' + lv + '/' + def.max, bx - 8, ry + cardH * 0.34, 10, lv >= def.max ? '#ffd466' : '#bfae8c', 'right', '600');
+        textC(ctx, def.per, sx + 10, ry + cardH * 0.72, 10, '#a89c86', 'left');
+        if (lv >= def.max) {
+          button(ctx, bx, by, bw, bh, '已满级', () => {}, { enabled: false, size: 9.5, pad: 3 });
+        } else {
+          const cost = upgradeCost(def, lv);
+          button(ctx, bx, by, bw, bh, '升级 · ' + cost + ' 金', () => { buyUpgrade(def.id); }, { enabled: CAMP.gold >= cost, primary: true, size: 9.5, pad: 3 });
+        }
+      }
+    } else {
+      const rowH = Math.min(48, Math.floor((lh - 22) / BASE_UPGRADES.length));
+      for (let i = 0; i < BASE_UPGRADES.length; i++) {
+        const def = BASE_UPGRADES[i], lv = CAMP.up[def.id] || 0;
+        const ry = ly + i * rowH;
+        drawGothicPanel(ctx, rx, ry, rw, rowH - 6, { border: '#4e3b24', noRivets: true });
+        textC(ctx, def.name, rx + 12, ry + (rowH - 6) * 0.34, 12, '#f0d89e', 'left', '700');
+        textC(ctx, 'Lv.' + lv + '/' + def.max, rx + 150, ry + (rowH - 6) * 0.34, 11, lv >= def.max ? '#ffd466' : '#bfae8c', 'left', '600');
+        textC(ctx, def.per, rx + 12, ry + (rowH - 6) * 0.72, 10.5, '#a89c86', 'left');
+        const bw = 132, bh = Math.max(24, rowH - 16), bx = rx + rw - bw - 10, by = ry + (rowH - 6 - bh) * 0.5;
+        if (lv >= def.max) {
+          button(ctx, bx, by, bw, bh, '已满级', () => {}, { enabled: false });
+        } else {
+          const cost = upgradeCost(def, lv);
+          button(ctx, bx, by, bw, bh, '升级 · ' + cost + ' 金', () => { buyUpgrade(def.id); }, { enabled: CAMP.gold >= cost, primary: true });
+        }
       }
     }
     const nextPerk = PIONEER_PERKS.find(p => p.lvl > (CAMP.lvl || 1));
@@ -273,9 +338,86 @@ export function drawCampPanel(ctx) {
     return;
   }
 
+  if (tab === 'shop') {
+    ensureShopStock(false);
+    const shardStr = (CAMP.sealShards || 0) > 0 ? (' · 碎片' + CAMP.sealShards) : '';
+    textC(ctx, '✦ 营地', px + 14, py + 22, 14.5, '#f5d284', 'left', '700');
+    drawCampHeaderTabs(ctx, px, py, pw, tab);
+    textC(ctx, CAMP.gold + '金' + shardStr + ' · 仓库 ' + CAMP.stash.length + '/' + stashCapOf(CAMP.up, CAMP.lvl), px + pw - 44, py + 22, tight ? 10.5 : 11.5, '#f2c85b', 'right', '700');
+    closeButton(ctx, px + pw - 32, py + 10, () => openCampTab(null));
+
+    const gap = 10;
+    const w1 = Math.floor((pw - 28 - gap) * 0.46), w2 = pw - 28 - gap - w1;
+    const x1 = px + 14, x2 = x1 + w1 + gap;
+    drawGothicPanel(ctx, x1, ly, w1, lh, { border: '#5c4627', noRivets: true });
+    textC(ctx, '常驻军需补给', x1 + 10, ly + 16, 12, '#f0d89e', 'left', '700');
+    textC(ctx, '直入仓库堆叠', x1 + w1 - 10, ly + 16, 9.5, '#8f826c', 'right');
+    const supTop = ly + 30;
+    const supRowH = Math.floor((lh - 38) / SHOP_SUPPLIES.length);
+    const sBtnW = tight ? 64 : 78;
+    const descChars = Math.max(12, Math.floor((w1 - 52 - sBtnW) / 9.5));
+    for (let i = 0; i < SHOP_SUPPLIES.length; i++) {
+      const s = SHOP_SUPPLIES[i];
+      const ry = supTop + i * supRowH;
+      const rh = supRowH - 4;
+      drawGothicPanel(ctx, x1 + 6, ry, w1 - 12, rh, { border: '#463521', noRivets: true });
+      const ico = itemIconName(s.kind === 'junk' ? { slot: 'junk', junk: s.junkId } : { slot: 'consumable', cid: s.cid });
+      drawPxIcon(ctx, ico, x1 + 20, ry + rh * 0.5, 1.05);
+      textC(ctx, s.name, x1 + 34, ry + rh * 0.34, tight ? 10.5 : 11, s.cid === 'oil_fire' ? '#ff9d5c' : (s.cid === 'oil_shock' ? '#70e2ff' : (s.cid === 'oil_frost' ? '#9cf2ff' : '#f0e2c6')), 'left', '700');
+      const dStr = s.desc.length > descChars ? (s.desc.slice(0, descChars - 1) + '…') : s.desc;
+      textC(ctx, dStr, x1 + 34, ry + rh * 0.72, 9, '#9e9078', 'left');
+      const bh = Math.max(20, Math.min(26, rh - 8));
+      button(ctx, x1 + w1 - sBtnW - 10, ry + (rh - bh) * 0.5, sBtnW, bh, s.price + ' 金', () => { buySupply(s.id); }, {
+        enabled: CAMP.gold >= s.price, primary: s.id === 'riftKey', size: 10, pad: 3,
+      });
+    }
+
+    drawGothicPanel(ctx, x2, ly, w2, lh, { border: '#5c4627', noRivets: true });
+    textC(ctx, '巡回黑市 · 本次进货', x2 + 10, ly + 16, 12, '#8ff2dc', 'left', '700');
+    textC(ctx, '撤离/死亡自动换货', x2 + w2 - 10, ly + 16, 9.5, '#8f826c', 'right');
+    const stock = CAMP.shopStock || [];
+    const cardTop = ly + 30;
+    const cardH = Math.floor((lh - 70) / Math.max(1, stock.length));
+    const gBtnW = tight ? 72 : 86;
+    for (let i = 0; i < stock.length; i++) {
+      const entry = stock[i];
+      const ry = cardTop + i * cardH;
+      const ch = cardH - 6;
+      const it = entry.item;
+      const rarCol = it && RARITY[it.rarity] ? RARITY[it.rarity].color : '#d9cbb2';
+      drawGothicPanel(ctx, x2 + 6, ry, w2 - 12, ch, { border: entry.sold ? '#332b24' : '#57432a', noRivets: true });
+      drawPxIcon(ctx, itemIconName(it), x2 + 24, ry + ch * 0.5, 1.35, entry.sold ? 0.35 : 1);
+      const disp = it ? itemDisplayName(it) : (entry.name || '货物');
+      textC(ctx, disp, x2 + 44, ry + ch * 0.32, tight ? 11 : 12, entry.sold ? '#6d6254' : rarCol, 'left', '700');
+      let sub = '';
+      if (entry.kind === 'skillbook') {
+        const sk = SKILLS[entry.skillId];
+        const learned = (CAMP.learnedSkills || []).includes(entry.skillId);
+        const rank = (CAMP.skillRanks && CAMP.skillRanks[entry.skillId]) || 1;
+        const descTxt = sk ? (typeof sk.desc === 'function' ? sk.desc(rank) : String(sk.desc || '')) : '解锁或提升主动技能';
+        sub = descTxt.slice(0, 26) + (learned ? `（已学 Lv.${rank} → 可升级）` : '（未学习）');
+      } else if (it) {
+        sub = (SLOT_NAME[it.slot] || it.slot) + ' · ' + itemStatRows(it).slice(0, 2).map(r => r.label + r.valText).join(' · ');
+      }
+      const maxSub = Math.max(14, Math.floor((w2 - 64 - gBtnW) / 9));
+      if (sub.length > maxSub) sub = sub.slice(0, maxSub - 1) + '…';
+      textC(ctx, sub, x2 + 44, ry + ch * 0.70, 9.5, entry.sold ? '#5a5046' : '#bfb199', 'left');
+      const canBuy = !entry.sold && CAMP.gold >= entry.price && stashFree() > 0;
+      const bh = Math.max(22, Math.min(28, ch - 10));
+      button(ctx, x2 + w2 - gBtnW - 10, ry + (ch - bh) * 0.5, gBtnW, bh, entry.sold ? '已售罄' : (entry.price + ' 金'), () => { buyShopGear(i); }, {
+        enabled: canBuy, primary: !entry.sold && CAMP.gold >= entry.price, size: 10.5, pad: 3,
+      });
+    }
+    button(ctx, x2 + 10, ly + lh - 30, w2 - 20, 22, '刷新黑市商品 · ' + SHOP_REROLL_COST + ' 金' + (stashFree() <= 0 ? ' (仓库已满)' : ''), () => { rerollShop(); }, {
+      enabled: CAMP.gold >= SHOP_REROLL_COST, size: 10.5,
+    });
+    return;
+  }
+
+  const shardStr = (CAMP.sealShards || 0) > 0 ? (' · 碎片' + CAMP.sealShards) : '';
   textC(ctx, '✦ 营地', px + 14, py + 22, 14.5, '#f5d284', 'left', '700');
   drawCampHeaderTabs(ctx, px, py, pw, tab);
-  textC(ctx, CAMP.gold + '金 · ' + CAMP.stash.length + '/' + stashCapOf(CAMP.up, CAMP.lvl), px + pw - 44, py + 22, tight ? 10.5 : 11.5, '#f2c85b', 'right', '700');
+  textC(ctx, CAMP.gold + '金' + shardStr + ' · ' + CAMP.stash.length + '/' + stashCapOf(CAMP.up, CAMP.lvl), px + pw - 44, py + 22, tight ? 10.5 : 11.5, '#f2c85b', 'right', '700');
   closeButton(ctx, px + pw - 32, py + 10, () => openCampTab(null));
 
   const gap = 8;
@@ -327,18 +469,23 @@ export function drawCampPanel(ctx) {
   const learned = CAMP.learnedSkills || ['warcry'];
   const s2 = CAMP.skills[1] ? SKILLS[CAMP.skills[1].id] : null;
   const s3 = CAMP.skills[2] ? SKILLS[CAMP.skills[2].id] : null;
+  const r2 = s2 && CAMP.skillRanks && CAMP.skillRanks[s2.id] > 1 ? ('·L' + CAMP.skillRanks[s2.id]) : '';
+  const r3 = s3 && CAMP.skillRanks && CAMP.skillRanks[s3.id] > 1 ? ('·L' + CAMP.skillRanks[s3.id]) : '';
   const skBtnW = Math.floor((cw1 - 15) * 0.5);
-  button(ctx, x1 + 6, ly + lh - 48, skBtnW, 20, 'Q:' + (s2 ? s2.name : '空'), () => {
+  button(ctx, x1 + 6, ly + lh - 48, skBtnW, 20, 'Q:' + (s2 ? s2.name + r2 : '空'), () => {
     const cur = CAMP.skills[1] ? learned.indexOf(CAMP.skills[1].id) : -1;
     equipSkillToSlot(1, learned[(cur + 1) % learned.length]);
     click();
   }, { size: 9.5, enabled: learned.length > 0 });
-  button(ctx, x1 + 9 + skBtnW, ly + lh - 48, skBtnW, 20, CAMP.lvl >= 3 ? ('F:' + (s3 ? s3.name : '空')) : 'F:3级锁', () => {
+  button(ctx, x1 + 9 + skBtnW, ly + lh - 48, skBtnW, 20, CAMP.lvl >= 3 ? ('F:' + (s3 ? s3.name + r3 : '空')) : 'F:3级锁', () => {
     const cur = CAMP.skills[2] ? learned.indexOf(CAMP.skills[2].id) : -1;
     equipSkillToSlot(2, learned[(cur + 1) % learned.length]);
     click();
   }, { size: 9.5, enabled: CAMP.lvl >= 3 && learned.length > 0 });
-  button(ctx, x1 + 6, ly + lh - 24, cw1 - 12, 20, '一键复原上次出战配装', () => {
+  const insAll = insureAllCost();
+  const botW1 = Math.floor((cw1 - 15) * 0.56);
+  const botW2 = cw1 - 15 - botW1;
+  button(ctx, x1 + 6, ly + lh - 24, botW1, 20, '一键复原配装', () => {
     const res = restoreLastLoadout();
     U.campMissingSlots = res.missing && res.missing.length ? res.missing : null;
     if (res.missing && res.missing.length) {
@@ -348,6 +495,10 @@ export function drawCampPanel(ctx) {
     }
     click();
   }, { size: 9.5, enabled: !!CAMP.lastLoadout });
+  button(ctx, x1 + 9 + botW1, ly + lh - 24, botW2, 20, insAll.count > 0 ? ('全保 ' + insAll.cost + '金') : '全部已保', () => {
+    const res = insureAllEquipped();
+    if (res.count > 0) BUS.emit('ui:banner', { title: '已为 ' + res.count + ' 件装备投保（-' + res.cost + '金）', dur: 1.8, danger: false });
+  }, { size: 9.5, enabled: insAll.count > 0 && CAMP.gold >= insAll.cost });
 
   drawGothicPanel(ctx, x2, ly, cw2, lh, { border: '#5c4627', noRivets: true });
   // 仓库 1 行分类过滤栏
@@ -378,7 +529,9 @@ export function drawCampPanel(ctx) {
   }
   const rowH = 23, listTop = ly + 28;
   const visible = Math.max(1, Math.floor((lh - listTop + ly - 30) / rowH));
-  U.campScroll = clamp(U.campScroll | 0, 0, Math.max(0, filtered.length - visible));
+  const maxStashScroll = Math.max(0, filtered.length - visible);
+  U.campScroll = clamp(U.campScroll | 0, 0, maxStashScroll);
+  U._scrollArea = maxStashScroll > 0 ? { kind: 'stash', x: x2 + 4, y: listTop, w: cw2 - 8, h: visible * rowH, step: rowH, max: maxStashScroll } : null;
   const selUid = U.campSel && U.campSel.kind === 'stash' ? U.campSel.uid : -1;
   for (let k = 0; k < visible; k++) {
     const entry = filtered[U.campScroll + k];
@@ -404,18 +557,19 @@ export function drawCampPanel(ctx) {
   if (!filtered.length) {
     textC(ctx, stash.length ? '该分类下暂无物品' : '仓库是空的，进裂隙搜点东西回来', x2 + cw2 * 0.5, ly + lh * 0.5, 11, '#756857', 'center');
   }
-  // 触屏没有滚轮，点一下翻 4 行；中间放【卖杂物】（保留钥匙与首领核心）
+  // 触屏没有滚轮，支持上下滑动或点一下翻 4 行；中间放【卖杂物】（保留钥匙与首领核心）
   const page = isTouchHud() ? 4 : 1;
-  button(ctx, x2 + 6, ly + lh - 26, 30, 22, '▲', () => { U.campScroll -= page; }, { enabled: U.campScroll > 0 });
+  button(ctx, x2 + 6, ly + lh - 26, 30, 22, '▲', () => { U.campScroll -= page; }, { enabled: U.campScroll > 0, pad: 5 });
   const junkCnt = stash.filter(x => x && x.slot === 'junk' && !x.questItem && !x.noSafe && x.junk !== RIFT_KEY.id).length;
   const armSellJunk = U.campConfirm === 'sellJunk' && junkCnt > 0;
-  button(ctx, x2 + 40, ly + lh - 26, cw2 - 80, 22, armSellJunk ? ('再次点击确认卖 ' + junkCnt + ' 件杂物') : ('卖杂物 (' + junkCnt + '件)'), () => {
+  const armSellLabel = cw2 < 240 ? ('确认卖 ' + junkCnt + ' 件?') : ('再次点击确认卖 ' + junkCnt + ' 件杂物');
+  button(ctx, x2 + 40, ly + lh - 26, cw2 - 80, 22, armSellJunk ? armSellLabel : ('卖杂物 (' + junkCnt + '件)'), () => {
     if (!armSellJunk) { U.campConfirm = 'sellJunk'; click(); return; }
     const res = sellAllJunkInStash();
     U.campConfirm = null;
     if (res.count > 0) BUS.emit('ui:banner', { title: '卖出 ' + res.count + ' 件杂物 +' + res.gold + ' 金', dur: 1.8, danger: false });
   }, { enabled: junkCnt > 0, primary: armSellJunk, size: 10 });
-  button(ctx, x2 + cw2 - 36, ly + lh - 26, 30, 22, '▼', () => { U.campScroll += page; }, { enabled: U.campScroll < filtered.length - visible });
+  button(ctx, x2 + cw2 - 36, ly + lh - 26, 30, 22, '▼', () => { U.campScroll += page; }, { enabled: U.campScroll < filtered.length - visible, pad: 5 });
 
   drawGothicPanel(ctx, x3, ly, cw3, lh, { border: '#6e522b', noRivets: true });
   let it = null, fromStash = false, stashIdx = -1, eqSlot = null;
@@ -461,13 +615,17 @@ export function drawCampPanel(ctx) {
   const val = salvageValue(it);
   if (fromStash) {
     if (it.slot === 'skillbook') {
+      const skId = it.skillId;
+      const isLearned = skId && (CAMP.learnedSkills || []).includes(skId);
+      const rank = (CAMP.skillRanks && CAMP.skillRanks[skId]) || (isLearned ? 1 : 0);
+      const learnLbl = !isLearned ? '学习技能' : (rank >= 5 ? '已满级 Lv.5' : ('升级 Lv.' + rank + '→' + (rank + 1)));
       const w1 = Math.floor((cw3 - 28) * 0.55);
-      button(ctx, x3 + 10, bY, w1, bH, '学习技能', () => { equipFromStash(stashIdx); click(); }, { primary: true });
+      button(ctx, x3 + 10, bY, w1, bH, learnLbl, () => { equipFromStash(stashIdx); click(); }, { primary: rank < 5, enabled: rank < 5 });
       button(ctx, x3 + 16 + w1, bY, cw3 - 26 - w1, bH, '卖出 +' + val, () => { sellFromStash(stashIdx); click(); });
     } else if (it.slot === 'consumable') {
       button(ctx, x3 + 10, bY, cw3 - 20, bH, '卖出 +' + val + ' 金', () => { sellFromStash(stashIdx); click(); }, { primary: true });
       const cHint = it.cid === 'arrow' ? '需装备【猎人短弓】发射 · 铁砧可锻造短弓' : '出发时自动带入局内快捷栏使用';
-      textC(ctx, cHint, x3 + cw3 * 0.5, bY - 12, 9.5, '#9ec9b0', 'center');
+      drawFittedLines(ctx, cHint, x3 + cw3 * 0.5, bY - 12, cw3 - 16, 1, 9.5, '#9ec9b0', '600', 11);
     } else if (it.slot === 'quest' || it.questItem) {
       textC(ctx, '任务核心不可出售或拆解', x3 + cw3 * 0.5, bY + 8, 10, '#f2b866', 'center');
     } else if (it.slot === 'junk') {
@@ -491,7 +649,7 @@ export function drawCampPanel(ctx) {
     button(ctx, x3 + 10, bY, w1, bH, '放回仓库', () => { unequipToStash(eqSlot); U.campSel = null; click(); }, { enabled: stashFree() > 0 });
     const cost = insuranceCost(it, CAMP.lvl);
     button(ctx, x3 + 16 + w1, bY, cw3 - 26 - w1, bH, it.insured ? '已投保' : ('投保 ' + cost + ' 金'), () => { insureEquipped(eqSlot); click(); }, { enabled: !it.insured && CAMP.gold >= cost });
-    textC(ctx, it.insured ? '这件装备这一局阵亡也会赔回仓库' : '投保后阵亡时这件装备会赔回仓库，只管一局', x3 + cw3 * 0.5, bY - 12, 9.5, '#8ff2c0', 'center');
+    drawFittedLines(ctx, it.insured ? '这件装备这一局阵亡也会赔回仓库' : '投保后阵亡时这件装备会赔回仓库，只管一局', x3 + cw3 * 0.5, bY - 12, cw3 - 16, 1, 9.5, '#8ff2c0', '600', 11);
   }
 }
 
@@ -502,7 +660,7 @@ function drawWrappedTextSafe(ctx, str, x, y, w) {
   textC(ctx, line, x, y + 6, 10, '#ff9f4d', 'left');
 }
 
-// 站在裂隙旁按 E 弹出的选择：撤离还是深入。
+// 站在裂隙旁按 E / 交互弹出的选择：撤离还是深入（营地里是出发）。
 export function drawRiftMenu(ctx) {
   const t = U.riftSel;
   if (!t) return;
@@ -511,71 +669,128 @@ export function drawRiftMenu(ctx) {
   const sf = safeInsets();
   const pw = Math.min(460, U.W - sf[0] - sf[2] - 24), ph = Math.min(290, U.H - sf[1] - sf[3] - 16);
   const px = sf[0] + (U.W - sf[0] - sf[2] - pw) * 0.5, py = sf[1] + (U.H - sf[1] - sf[3] - ph) * 0.5;
+  const closeRift = () => { U.riftSel = null; click(); };
+  const touch = isTouchHud();
+  const tight = ph < 275;
 
   if (G.scene === 'camp') {
-    // 站在出发门前：选起始层，确认出发
+    // 站在出发门前：选择出战地图，查看危险度/遗骸提示，确认出发
+    const mw = Math.min(540, U.W - sf[0] - sf[2] - 24), mh = Math.min(336, U.H - sf[1] - sf[3] - 16);
+    const mpx = sf[0] + (U.W - sf[0] - sf[2] - mw) * 0.5, mpy = sf[1] + (U.H - sf[1] - sf[3] - mh) * 0.5;
+    const selId = CAMP.selectedMap || 'ashen_edge';
+    const selMeta = selId === 'turbulence' ? TURBULENCE_META : getRaidMap(selId);
+    const mtight = mh < 320;
     dimScreen(ctx, 4, 3, 7, 0.6);
-    drawGothicPanel(ctx, px, py, pw, ph, { border: '#5fd0c0', glow: true, cornerSize: 10 });
-    const floor = CAMP.startFloor + 1, unlocked = CAMP.unlockedFloor + 1, touch = isTouchHud();
-    textC(ctx, '✦ 出发门 ✦', px + pw * 0.5, py + 26, 18, '#8ff2dc', 'center', '700');
-    textC(ctx, '每层限时 ' + Math.round(G.raidLimit / 60) + ' 分钟 · 越深越难，掉落也越好', px + pw * 0.5, py + 50, 11, '#a9c8c0', 'center');
-    // 起始层：桌面是减号和加号，触屏点一下换一层
-    const ry0 = py + 66, rh = 34;
-    if (touch) {
-      button(ctx, px + pw * 0.5 - 92, ry0, 184, rh, '从第 ' + floor + ' 层进入' + (CAMP.unlockedFloor > 0 ? ' ▸' : ''), () => {
-        setStartFloor(CAMP.startFloor >= CAMP.unlockedFloor ? 0 : CAMP.startFloor + 1);
-        click();
-      }, { enabled: CAMP.unlockedFloor > 0, size: 13 });
-    } else {
-      textC(ctx, '起始层', px + 110, ry0 + rh * 0.5, 12, '#cbb994', 'right');
-      button(ctx, px + 122, ry0, 32, rh, '-', () => { setStartFloor(CAMP.startFloor - 1); click(); }, { enabled: CAMP.startFloor > 0, size: 15 });
-      drawGothicPanel(ctx, px + 160, ry0, 96, rh, { border: '#574225', noRivets: true });
-      textC(ctx, '第 ' + floor + ' 层', px + 208, ry0 + rh * 0.5, 13, '#f0d89e', 'center', '700');
-      button(ctx, px + 262, ry0, 32, rh, '+', () => { setStartFloor(CAMP.startFloor + 1); click(); }, { enabled: CAMP.startFloor < CAMP.unlockedFloor, size: 15 });
+    addHit(0, 0, U.W, U.H, closeRift);
+    drawGothicPanel(ctx, mpx, mpy, mw, mh, { border: '#5fd0c0', glow: true, cornerSize: 10 });
+    addHit(mpx, mpy, mw, mh, () => {});
+    closeButton(ctx, mpx + mw - 32, mpy + 10, closeRift);
+    textC(ctx, '✦ 出发门 · 战区选择 ✦', mpx + mw * 0.5, mpy + 22, 17, '#8ff2dc', 'center', '700');
+    textC(ctx, '每局限时 ' + Math.round(G.raidLimit / 60) + ' 分钟 · 搜到的东西带回基地才算你的', mpx + mw * 0.5, mpy + 42, 10.5, '#a9c8c0', 'center');
+    textC(ctx, selMeta.name + ' · ' + selMeta.desc, mpx + mw * 0.5, mpy + 58, 10, '#d8cbb2', 'center');
+
+    // 4张战区卡片从 mpy+70 开始，确保 U.H=375 时 (U.W*0.5, U.H*0.5-105) 保持在非交互顶部区域
+    const cGap = 6, cardTop = mpy + 70, cardH = mtight ? 60 : 66;
+    const cardW = Math.floor((mw - 28 - cGap * 3) / 4);
+    for (let i = 0; i < RAID_MAP_ORDER.length; i++) {
+      const id = RAID_MAP_ORDER[i];
+      const meta = id === 'turbulence' ? TURBULENCE_META : (RAID_MAPS[id] || getRaidMap(id));
+      const unlocked = isMapUnlocked(id, CAMP);
+      const active = selId === id;
+      const cx = mpx + 14 + i * (cardW + cGap);
+      const hov = isHover(cx, cardTop, cardW, cardH);
+      drawGothicPanel(ctx, cx, cardTop, cardW, cardH, {
+        border: active ? '#ffe078' : (!unlocked ? '#382e26' : (hov ? '#8cd6c4' : '#57432a')),
+        topBg: active ? 'rgba(64,44,20,0.96)' : (unlocked ? 'rgba(20,18,24,0.94)' : 'rgba(14,12,16,0.94)'),
+        glow: active,
+        noRivets: true,
+      });
+      textC(ctx, meta.name, cx + cardW * 0.5, cardTop + 15, mtight ? 10.5 : 11.5, unlocked ? (active ? '#ffe394' : '#e8dcc4') : '#6e6254', 'center', '700');
+      textC(ctx, meta.riskLabel || '标准', cx + cardW * 0.5, cardTop + 32, 9.5, unlocked ? (meta.riskCol || '#8ff2c0') : '#5d5246', 'center', '700');
+      const corpseHere = CAMP.corpse && CAMP.corpse.mapId === id;
+      const tagTxt = corpseHere ? '⚠ 遗骸待取' : (unlocked ? (meta.bossName ? ('Boss:' + meta.bossName) : '已解锁') : (meta.unlockDesc || '未解锁'));
+      const tagCol = corpseHere ? '#5cf2ff' : (unlocked ? '#9ec8b8' : '#8a6c5a');
+      drawFittedLines(ctx, tagTxt, cx + cardW * 0.5, cardTop + cardH - 13, cardW - 8, 1, 8.5, tagCol, corpseHere ? '700' : '600', 10);
+      if (unlocked) addHit(cx, cardTop, cardW, cardH, () => { selectRaidMap(id); click(); });
     }
-    textC(ctx, CAMP.unlockedFloor > 0 ? '已解锁到第 ' + unlocked + ' 层' + (touch ? '' : '，左右方向键也能换') : '从第 1 层开始；成功撤离一次就能选更深的一层', px + pw * 0.5, py + 114, 10, '#8f826c', 'center');
-    button(ctx, px + 20, py + 130, pw - 40, 44, '进入裂隙 · 第 ' + floor + ' 层  [1]', () => { U.riftSel = null; click(); departRaid(); }, { primary: true, size: 15 });
+
+    const corpseInfo = CAMP.corpse
+      ? ('⚠ 你在上局【' + mapNameOf(CAMP.corpse.mapId) + '】留有遗骸，进该图可取回战利品（仅保留 1 局）')
+      : ('当前首领：' + (selMeta.bossName || '随机双头目') + ' · 危险度：' + (selMeta.riskLabel || '标准'));
+    textC(ctx, corpseInfo, mpx + mw * 0.5, cardTop + cardH + 14, 10, CAMP.corpse ? '#5cf2ff' : '#9e9078', 'center', CAMP.corpse ? '700' : '400');
+
+    const btnY = cardTop + cardH + 26;
+    button(ctx, mpx + 20, btnY, mw - 40, 40, '进入战区 · ' + selMeta.name + (touch ? '' : '  [1]'), () => { U.riftSel = null; click(); departRaid(); }, { primary: true, size: 14.5 });
     const lines = [
-      '背包和保险箱清空，只带身上穿的装备和药水。',
-      '搜到的东西带回基地才算你的。',
-      '阵亡会丢掉带入和本局搜到的，保险箱里的除外。',
+      '背包和保险箱清空，只带身上装备与仓库药水/涂油/箭矢。',
+      '普通撤离会招来拦截怪；钥匙近道静默；封印祭坛需守点 16 秒。',
+      '阵亡会掉落未投保装备与背包，保险箱和已投保装备安全带回。',
     ];
-    for (let i = 0; i < lines.length; i++) textC(ctx, lines[i], px + pw * 0.5, py + 190 + i * 17, 10.5, '#c0b8a4', 'center');
-    textC(ctx, '[Esc] 离开', px + pw * 0.5, py + ph - 14, 10, '#6f6353', 'center');
+    for (let i = 0; i < lines.length; i++) textC(ctx, lines[i], mpx + mw * 0.5, btnY + 52 + i * (mtight ? 13 : 15), 9.8, '#b8b09c', 'center');
+    button(ctx, mpx + mw * 0.5 - 64, mpy + mh - 32, 128, 24, touch ? '暂不出发' : '离开  [Esc]', closeRift, { size: 11, pad: 4 });
     return;
   }
 
   dimScreen(ctx, 4, 3, 7, 0.6);
-  drawGothicPanel(ctx, px, py, pw, ph, { border: '#5fd0c0', glow: true, cornerSize: 10 });
-  textC(ctx, '✦ ' + opt.name + ' ✦', px + pw * 0.5, py + 24, 17, '#8ff2dc', 'center', '700');
+  addHit(0, 0, U.W, U.H, closeRift);
+  drawGothicPanel(ctx, px, py, pw, ph, { border: opt.isSeal ? '#ffb84d' : '#5fd0c0', glow: true, cornerSize: 10 });
+  addHit(px, py, pw, ph, () => {});
+  closeButton(ctx, px + pw - 32, py + 10, closeRift);
+  textC(ctx, '✦ ' + opt.name + ' ✦', px + pw * 0.5, py + 24, 17, opt.isSeal ? '#ffd175' : '#8ff2dc', 'center', '700');
   textC(ctx, '第 ' + (G.level + 1) + ' 层 · 剩余 ' + formatClock(raidLeft()) + ' · 背包 ' + (G.hero ? bagUsedCells(G.hero.bag) : 0) + '/' + BAG_CAP + '格', px + pw * 0.5, py + 44, 11, '#a9c8c0', 'center');
   // 这一局到目前的成绩和悬赏进度，方便决定是走是留
   textC(ctx, '本局：击杀 ' + G.slain + ' · 开箱 ' + ((G.raidLog && G.raidLog.boxes) || 0) + ' · 背包材料 ' + (G.hero ? G.hero.bag.filter(it => it.slot === 'junk').length : 0) + ' · 金币 ' + G.gold, px + pw * 0.5, py + 60, 10.5, '#a9c8c0', 'center');
   textC(ctx, '悬赏：' + bountyLine(), px + pw * 0.5, py + 76, 10, '#c0b8a4', 'center');
 
   const bw = pw - 40, bx = px + 20;
-  const b1 = py + 90;
-  button(ctx, bx, b1, bw, 42, '撤离回基地  [1]', () => { U.riftSel = null; beginExtract(t); }, { primary: true, enabled: opt.canExtract, size: 14 });
-  if (opt.extractHint) textC(ctx, opt.extractHint, px + pw * 0.5, b1 + 52, 10.5, opt.canExtract ? '#8ff2c0' : '#ff9a7a', 'center');
-  textC(ctx, '原地读条 ' + currentExtractTime() + ' 秒：移动取消，受击回退 1.5 秒，重击打断。', px + pw * 0.5, b1 + 66, 10, '#8f826c', 'center');
+  const b1 = py + (tight ? 84 : 88), bh1 = tight ? 36 : 40;
+  const b1Label = opt.isSeal
+    ? (opt.sealActive ? '封印仪式进行中 · 请留在 8m 光环内' : ('启动封印仪式 (守点 ' + SEAL_HOLD_TIME + 's)' + (touch ? '' : '  [1]')))
+    : ('撤离回基地' + (touch ? '' : '  [1]'));
+  button(ctx, bx, b1, bw, bh1, b1Label, () => { U.riftSel = null; beginExtract(t); }, { primary: true, enabled: opt.canExtract, size: opt.isSeal ? 13 : 14 });
+  if (opt.extractHint) textC(ctx, opt.extractHint, px + pw * 0.5, b1 + bh1 + 10, 10, opt.canExtract ? (opt.isSeal ? '#ffd175' : '#8ff2c0') : '#ff9a7a', 'center');
+  textC(ctx, opt.isSeal
+    ? '守点期间可在 8m 光环内自由走位迎敌，出圈暂停进度。'
+    : ('原地读条 ' + currentExtractTime() + ' 秒：移动取消，受击回退 1.5 秒，重击打断。'),
+    px + pw * 0.5, b1 + bh1 + 23, 10, '#8f826c', 'center');
 
-  const b2 = py + 176;
-  button(ctx, bx, b2, bw, 42, '深入第 ' + opt.nextFloor + ' 层  [2]', () => { U.riftSel = null; useRiftDeep(t); }, { enabled: opt.canDeep, size: 14 });
-  textC(ctx, opt.deepHint || '更难的怪，更好的掉落，计时重新开始。', px + pw * 0.5, b2 + 54, 10.5, opt.canDeep ? '#8f826c' : '#ff9a7a', 'center');
-  textC(ctx, '[Esc] 离开', px + pw * 0.5, py + ph - 14, 10, '#6f6353', 'center');
+  const b2 = b1 + bh1 + (tight ? 34 : 38), bh2 = tight ? 32 : 36;
+  button(ctx, bx, b2, bw, bh2, '深入第 ' + opt.nextFloor + ' 层' + (touch ? '' : '  [2]'), () => { U.riftSel = null; useRiftDeep(t); }, { enabled: opt.canDeep, size: 14 });
+  const deepMsg = opt.canDeep ? (opt.deepHint || '更难的怪，更好的掉落，计时重新开始。') : (opt.deepHint || '当前版本暂未开放（一局一撤）');
+  textC(ctx, deepMsg, px + pw * 0.5, b2 + bh2 + 10, 10.5, (opt.deepHint && !opt.canDeep) ? '#ff9a7a' : '#8f826c', 'center');
+  button(ctx, px + pw * 0.5 - 64, py + ph - 32, 128, 24, touch ? '关闭 / 离开' : '离开  [Esc]', closeRift, { size: 11, pad: 4 });
 }
 
-// 撤离读条：画在角色下方。
+// 撤离读条或封印祭坛守点充能条：画在角色下方。
 export function drawExtractBar(ctx) {
-  if (G.extracting <= 0) return;
-  const u = clamp(1 - G.extracting / currentExtractTime(), 0, 1);
-  const w = 220, h = 14, x = U.W * 0.5 - w * 0.5, y = U.H * 0.5 + 72;
-  drawGothicPanel(ctx, x - 8, y - 8, w + 16, h + 36, { border: '#5cf0a0', glow: true, noRivets: true });
-  ctx.fillStyle = '#07110c';
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = '#5cf0a0';
-  ctx.fillRect(x + 1, y + 1, (w - 2) * u, h - 2);
-  textC(ctx, '撤离中 ' + G.extracting.toFixed(1) + 's · 不要移动', x + w * 0.5, y + h + 11, 11, '#c8ffe4', 'center', '700');
+  const seal = G.extracting <= 0
+    ? ((G.exits || []).find(e => e && e.alive && e.kind === 'seal' && e.active) || (G.sealExitActive && G.sealExitActive.active ? G.sealExitActive : null))
+    : null;
+  if (G.extracting <= 0 && !seal) return;
+  const w = 240, h = 14, x = U.W * 0.5 - w * 0.5, y = U.H * 0.5 + 72;
+  if (G.extracting > 0) {
+    const u = clamp(1 - G.extracting / currentExtractTime(), 0, 1);
+    drawGothicPanel(ctx, x - 8, y - 8, w + 16, h + 36, { border: '#5cf0a0', glow: true, noRivets: true });
+    ctx.fillStyle = '#07110c';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#5cf0a0';
+    ctx.fillRect(x + 1, y + 1, (w - 2) * u, h - 2);
+    textC(ctx, '撤离中 ' + G.extracting.toFixed(1) + 's · 不要移动', x + w * 0.5, y + h + 11, 11, '#c8ffe4', 'center', '700');
+  } else if (seal) {
+    const dur = Math.max(0.1, seal.holdDur || SEAL_HOLD_TIME);
+    const holdT = clamp(seal.holdT || 0, 0, dur);
+    const u = clamp(holdT / dur, 0, 1);
+    const inRing = seal.inRing !== false;
+    drawGothicPanel(ctx, x - 8, y - 8, w + 16, h + 36, { border: inRing ? '#ffb84d' : '#ff6b5c', glow: true, noRivets: true });
+    ctx.fillStyle = '#140e06';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = inRing ? '#ffbe4a' : '#b85a48';
+    ctx.fillRect(x + 1, y + 1, (w - 2) * u, h - 2);
+    const lbl = inRing
+      ? ('封印充能 ' + holdT.toFixed(1) + '/' + dur + 's · 留在 8m 圈内迎敌')
+      : ('⚠ 已出 8m 圈 · 进度暂停 ' + holdT.toFixed(1) + '/' + dur + 's');
+    textC(ctx, lbl, x + w * 0.5, y + h + 11, 10.5, inRing ? '#ffe5a3' : '#ff9a88', 'center', '700');
+  }
 }
 
 // 一局结束：撤离带回了什么，或者阵亡丢了什么。
@@ -583,20 +798,59 @@ export function drawRaidResult(ctx) {
   const r = G.result;
   if (!r || G.scene !== 'result') return;
   const ok = r.kind === 'extract';
+  const animT = U._resultRef === r ? (U._resultAnimT || 0) : 99;
+  const animP = clamp(animT / 1.15, 0, 1);
+  const ease = 1 - Math.pow(1 - animP, 3);
   dimScreen(ctx, ok ? 4 : 14, ok ? 8 : 4, ok ? 7 : 6, 0.72);
+  addHit(0, 0, U.W, U.H, () => {
+    if (U._resultRef === r && (U._resultAnimT || 0) < 1.4) U._resultAnimT = 99;
+  });
   const sf = safeInsets();
   const pw = Math.min(620, U.W - sf[0] - sf[2] - 24), ph = Math.min(470, U.H - sf[1] - sf[3] - 16);
   const px = sf[0] + (U.W - sf[0] - sf[2] - pw) * 0.5, py = sf[1] + (U.H - sf[1] - sf[3] - ph) * 0.5;
   drawGothicPanel(ctx, px, py, pw, ph, { border: ok ? '#5cf0a0' : '#bd3333', glow: true });
   textC(ctx, ok ? '✦ 撤离成功 ✦' : '陨落在第 ' + r.floor + ' 层', px + pw * 0.5, py + 32, ok ? 24 : 26, ok ? '#8ff2c0' : '#ff6868', 'center', '700');
+  if (ok && r.grade) {
+    const gCol = r.grade === 'S' ? '#ffe066' : (r.grade === 'A' ? '#8ff29c' : (r.grade === 'B' ? '#70d6ff' : '#c8bda8'));
+    drawGothicPanel(ctx, px + pw - 86, py + 16, 62, 34, { border: gCol, glow: r.grade === 'S', noRivets: true });
+    textC(ctx, r.grade + ' 级', px + pw - 55, py + 33, 15, gCol, 'center', '700');
+  }
   textC(ctx, '用时 ' + formatClock(r.time) + ' · 击杀 ' + r.kills + ' · 等级 Lv.' + r.lvl + ' · 抵达第 ' + r.floor + ' 层', px + pw * 0.5, py + 60, 12, '#d9cbb2', 'center');
 
   let cy = py + 86;
   const listX = px + 34, listW = pw - 68;
-  const bottom = py + ph - 72; // 按钮上方
+  const bottom = py + ph - 78; // 按钮上方（留出提示文字行）
   if (ok) {
-    textC(ctx, '总值 ' + (r.raidValue || 0) + ' · 金币 +' + r.gold + ' · 开拓者经验 +' + (r.xpGain || 0) + (r.leveled ? (' (升级到 Lv.' + r.lvl + '!)') : ''), px + 34, cy, 12, '#f2c85b', 'left', '700');
-    cy += 22;
+    const shownVal = Math.round((r.raidValue || 0) * ease);
+    const shownGold = Math.round((r.gold || 0) * ease);
+    const shownXp = Math.round((r.xpGain || 0) * ease);
+    const greedTxt = r.greedBonusPct > 0 ? (' (胆识+' + r.greedBonusPct + '%)') : '';
+    textC(ctx, '总值 ' + shownVal + ' · 金币 +' + shownGold + ' · 开拓者经验 +' + shownXp + greedTxt + (r.leveled ? (' (升级 Lv.' + r.lvl + '!)') : ''), px + 34, cy, 11.5, '#f2c85b', 'left', '700');
+    cy += 18;
+    const xpNext = Math.max(1, calcXpNext(r.lvl || 1));
+    const curXp = Math.min(xpNext, CAMP.xp || 0);
+    const xpFill = clamp((curXp / xpNext) * ease, 0, 1);
+    const barW = Math.max(120, Math.min(280, listW - 125));
+    ctx.fillStyle = '#09070b';
+    ctx.fillRect(listX, cy - 3, barW, 8);
+    const xg = ctx.createLinearGradient(listX, cy - 3, listX + barW, cy + 5);
+    xg.addColorStop(0, '#f0c456');
+    xg.addColorStop(1, '#ffe994');
+    ctx.fillStyle = xg;
+    ctx.fillRect(listX + 1, cy - 2, Math.max(0, (barW - 2) * xpFill), 6);
+    ctx.strokeStyle = r.leveled ? '#8ff2c0' : '#634926';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(listX, cy - 3, barW, 8);
+    textC(ctx, 'Lv.' + (r.lvl || 1) + '  ' + Math.round(curXp * ease) + '/' + xpNext + (r.leveled ? ' · 升级!' : ''), listX + barW + 8, cy + 1, 10, r.leveled ? '#8ff2c0' : '#cbb994', 'left', '600');
+    cy += 16;
+    if (r.viaSeal || r.sealShards > 0) {
+      textC(ctx, '封印守点奖：+' + (r.sealGold || 0) + ' 金 · +' + (r.sealXp || 0) + ' 经验 · 裂隙碎片 +' + (r.sealShards || 0), listX, cy, 11, '#ffd175', 'left', '700');
+      cy += 18;
+    }
+    if (r.unlockedMaps && r.unlockedMaps.length) {
+      textC(ctx, '解锁新战区：' + r.unlockedMaps.map(id => mapNameOf(id)).join(' / '), listX, cy, 11.5, '#5cf2ff', 'left', '700');
+      cy += 18;
+    }
     if (r.unlockedPerks && r.unlockedPerks.length) {
       const unlockTxt = r.unlockedPerks.map(p => `${p.title}（${p.desc}）`).join(' / ');
       textC(ctx, '新里程碑：' + unlockTxt, listX, cy, 11.5, '#8ff2c0', 'left', '700');
@@ -607,8 +861,15 @@ export function drawRaidResult(ctx) {
       cy += 20;
     }
     const rowsLeft = Math.floor((bottom - cy - 20 * ((r.bounties || []).length)) / 18);
-    if (r.kept.length) cy += itemGrid(ctx, listX, cy, listW, r.kept, Math.max(1, Math.min(8, rowsLeft)), false) + 6;
-    else { textC(ctx, '这次什么都没带回来', listX, cy, 11, '#8f826c', 'left'); cy += 24; }
+    const visKept = animT >= 1.4
+      ? r.kept
+      : r.kept.slice(0, Math.min(r.kept.length, Math.max(0, Math.floor((animT - 0.12) * 16))));
+    if (r.kept.length) {
+      if (visKept.length) cy += itemGrid(ctx, listX, cy, listW, visKept, Math.max(1, Math.min(8, rowsLeft)), false) + 6;
+    } else {
+      textC(ctx, '这次什么都没带回来', listX, cy, 11, '#8f826c', 'left');
+      cy += 24;
+    }
     for (const b of r.bounties || []) {
       textC(ctx, '悬赏完成：' + b.name + ' · 赏金 +' + b.pay + ' 金', listX, cy, 12, '#8ff2dc', 'left', '700');
       cy += 20;
@@ -616,22 +877,55 @@ export function drawRaidResult(ctx) {
     if (r.floor >= CAMP.unlockedFloor && cy < bottom) {
       textC(ctx, '已解锁起始层：第 ' + (CAMP.unlockedFloor + 1) + ' 层', listX, cy, 11, '#8ff2dc', 'left', '600');
     }
+    if (animT < 1.4) {
+      textC(ctx, '点击任意处跳过结算动画', px + pw * 0.5, py + ph - 70, 10, '#8f826c', 'center');
+    }
   } else {
     textC(ctx, '丢掉 ' + r.lost.length + ' 件东西和 ' + r.goldLost + ' 金币', px + 34, cy, 12.5, '#ff9a7a', 'left', '700');
-    cy += 24;
-    if (r.lost.length) cy += itemGrid(ctx, listX, cy, listW, r.lost, 5, true) + 6;
+    cy += 22;
+    const resvIns = (r.insured || []).length ? 42 : 0;
+    const resvSafe = 40;
+    const lostBudget = Math.max(1, Math.floor((bottom - cy - resvIns - resvSafe) / 18));
+    if (r.lost.length) cy += itemGrid(ctx, listX, cy, listW, r.lost, Math.min(5, lostBudget), true) + 6;
     if ((r.insured || []).length) {
+      const insBudget = Math.max(1, Math.floor((bottom - cy - 22 - resvSafe) / 18));
       textC(ctx, '投保赔回了 ' + r.insured.length + ' 件', px + 34, cy, 12.5, '#8ff2c0', 'left', '700');
       cy += 22;
-      cy += itemGrid(ctx, listX, cy, listW, r.insured, 3, false);
+      cy += itemGrid(ctx, listX, cy, listW, r.insured, Math.min(3, insBudget), false) + 4;
     }
-    textC(ctx, '保险箱带回了 ' + r.safe.length + ' 件', px + 34, cy, 12.5, '#8ff2c0', 'left', '700');
-    cy += 22;
-    if (r.safe.length) cy += itemGrid(ctx, listX, cy, listW, r.safe, 3, false);
-    else { textC(ctx, '保险箱是空的。下次把最值钱的东西放进去', listX, cy, 10.5, '#8f826c', 'left'); }
-    textC(ctx, '等级和技能还在，回营地重新武装', px + 34, py + ph - 70, 11, '#a9c8c0', 'left');
+    if (cy <= bottom - 18) {
+      textC(ctx, '保险箱带回了 ' + r.safe.length + ' 件', px + 34, cy, 12.5, '#8ff2c0', 'left', '700');
+      cy += 22;
+      const safeBudget = Math.max(1, Math.floor((bottom - cy) / 18));
+      if (r.safe.length && cy <= bottom) cy += itemGrid(ctx, listX, cy, listW, r.safe, Math.min(3, safeBudget), false);
+      else if (!r.safe.length) { textC(ctx, '保险箱是空的。下次把最值钱的东西放进去', listX, cy, 10.5, '#8f826c', 'left'); }
+    }
+    textC(ctx, r.hasCorpse
+      ? '⚠ 下局重返该战区可沿青色信标拾回部分遗骸战利品（仅保留 1 局）'
+      : '等级和技能还在，回营地重新武装',
+      px + 34, py + ph - 70, 11, r.hasCorpse ? '#5cf2ff' : '#a9c8c0', 'left');
   }
 
-  const bw = 200, bh = 40, bx = px + pw * 0.5 - bw * 0.5, by = py + ph - 58;
-  button(ctx, bx, by, bw, bh, '返回基地 [R]', () => { click(); returnToCamp(); }, { primary: true, size: 14 });
+  let junkGold = 0;
+  if (ok) {
+    for (const it of CAMP.stash || []) {
+      if (!it || it.slot !== 'junk' || it.questItem || it.noSafe || it.junk === RIFT_KEY.id) continue;
+      junkGold += salvageValue(it);
+    }
+  }
+  const by = py + ph - 58, bh = 40;
+  if (ok && junkGold > 0) {
+    const bw1 = 185, bw2 = Math.min(165, Math.floor((pw - 40) * 0.42));
+    const bx1 = px + pw * 0.5 - Math.floor((bw1 + bw2 + 12) * 0.5) - 10;
+    button(ctx, bx1, by, bw1, bh, isTouchHud() ? '返回基地' : '返回基地 [R]', () => { click(); returnToCamp(); }, { primary: true, size: 13.5 });
+    button(ctx, bx1 + bw1 + 12, by, bw2, bh, '卖杂物 +' + junkGold + '金', () => {
+      click();
+      returnToCamp();
+      const res = sellAllJunkInStash();
+      if (res.count > 0) BUS.emit('ui:banner', { title: '卖出 ' + res.count + ' 件杂物 +' + res.gold + ' 金', dur: 1.8, danger: false });
+    }, { size: 12 });
+  } else {
+    const bw = 200, bx = px + pw * 0.5 - bw * 0.5;
+    button(ctx, bx, by, bw, bh, isTouchHud() ? '返回基地' : '返回基地 [R]', () => { click(); returnToCamp(); }, { primary: true, size: 14 });
+  }
 }

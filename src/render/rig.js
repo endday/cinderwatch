@@ -270,9 +270,28 @@ export function rigHuman(kit, sp, e) {
   const atk = e.atk;
   if (atk >= 0) {
     const t = atk;
-    if (t < 0.38) { const u = easeInOut(t / 0.38); shR = lerp(shR, -3.35, u); elR = lerp(elR, -0.95, u); bladeA = lerp(bladeA, -2.95, u); twist = lerp(twist, -0.42, u); lean = lerp(lean, -0.12, u); }
-    else if (t < 0.52) { const u = easeIn((t - 0.38) / 0.14); shR = lerp(-3.35, -0.85, u); elR = lerp(-0.95, -0.12, u); bladeA = lerp(-2.95, 1.75, u); twist = lerp(-0.42, 0.42, u); lean = lerp(-0.12, 0.26, u); lunge = 0.14 * u; dip = 0.05 * u; }
-    else { const u = easeOut((t - 0.52) / 0.48); shR = lerp(-0.85, shR, u); elR = lerp(-0.12, elR, u); bladeA = lerp(1.75, bladeA, u); twist = lerp(0.42, twist, u); lean = lerp(0.26, lean, u); lunge = 0.14 * (1 - u); dip = 0.05 * (1 - u); }
+    const c = e.atkCharged ? 3 : (e.combo || 1);
+    const dir = c === 2 ? -1 : 1;
+    const amp = c === 3 ? 1.24 : 1.0;
+    const ba0 = c === 2 ? -1.85 : -2.95, ba1 = c === 2 ? 1.45 : 1.75;
+    if (t < 0.38) {
+      const u = easeInOut(t / 0.38);
+      shR = lerp(shR, -3.35, u); elR = lerp(elR, -0.95, u); bladeA = lerp(bladeA, ba0, u);
+      twist = lerp(twist, -0.42 * dir * amp, u); lean = lerp(lean, -0.12 * amp, u);
+      if (c === 2) rzR = lerp(rzR, 0.45, u);
+    } else if (t < 0.52) {
+      const u = easeIn((t - 0.38) / 0.14);
+      shR = lerp(-3.35, -0.85, u); elR = lerp(-0.95, -0.12, u); bladeA = lerp(ba0, ba1, u);
+      twist = lerp(-0.42 * dir * amp, 0.42 * dir * amp, u); lean = lerp(-0.12 * amp, 0.26 * amp, u);
+      if (c === 2) rzR = lerp(0.45, -0.35, u);
+      lunge = (c === 3 ? 0.19 : 0.14) * u; dip = (c === 3 ? 0.07 : 0.05) * u;
+    } else {
+      const u = easeOut((t - 0.52) / 0.48);
+      shR = lerp(-0.85, shR, u); elR = lerp(-0.12, elR, u); bladeA = lerp(ba1, bladeA, u);
+      twist = lerp(0.42 * dir * amp, twist, u); lean = lerp(0.26 * amp, lean, u);
+      if (c === 2) rzR = lerp(-0.35, rzR, u);
+      lunge = (c === 3 ? 0.19 : 0.14) * (1 - u); dip = (c === 3 ? 0.07 : 0.05) * (1 - u);
+    }
   } else if (e.charging) {
     const u = easeOut(Math.min(1, 0.18 + (e.chargeProg || 0) * 0.82));
     if (e.isBow) {
@@ -294,6 +313,10 @@ export function rigHuman(kit, sp, e) {
       lean = lerp(lean, -0.10, u);
       dip += 0.04 * u;
     }
+  }
+  if (e.stealth) {
+    lean += atk < 0 ? 0.28 : 0.12;
+    dip += atk < 0 ? 0.14 : 0.06;
   }
   const bob = -sp.uLeg * (1 - Math.cos(sw)) - dip + (e.heavy ? Math.abs(Math.sin(ph)) * 0.035 * mv : Math.abs(Math.sin(ph)) * 0.02 * mv);
   const rollPitch = e.rollPitch || 0, jumpY = e.jumpY || 0;

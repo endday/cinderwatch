@@ -1,8 +1,15 @@
+import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
+
 export const AU = (function () {
-  const api = { ready: false, muted: false, unlock, setMuted, setPaused, play, setAmbience, update };
+  const api = { ready: false, muted: false, unlock, setMuted, setPaused, play, has, setAmbience, update, setVolumes, getVolumes };
 
   let ctx = null, sr = 44100;
   let nMaster = null, nMute = null, nSfx = null, nAmb = null, nMusic = null, nRevIn = null;
+  let nDuckM = null, nDuckA = null, nRevMus = null, nRevAmb = null, fadeEnd = 0;
+  // 用户音量（0..1，默认 1 = 原始混音）乘以各总线的固定基准增益；环境声跟随音效音量
+  const MIX = { master: 0.5, sfx: 1, amb: 0.9, music: 0.5, tension: 0.15 };
+  const VOL_KEYS = ['master', 'music', 'sfx'];
+  const vol = { master: 1, music: 1, sfx: 1 };
   let bufWhite = null, bufPink = null, bufBrown = null;
   let V = null;
   const shapeCurves = {};
@@ -72,7 +79,8 @@ export const AU = (function () {
     const out = gn(null, gain);
     const tail = panNode(pan, bus || nSfx); out.connect(tail);
     let wet = null;
-    if (send > 0) { wet = gn(nRevIn, send); tail.connect(wet); }
+    // 混响送入按总线分三路（音效 / 音乐 / 环境），各自跟随用户音量，音乐那一路还会被压低
+    if (send > 0) { wet = gn(bus === nMusic ? nRevMus : nRevIn, send); tail.connect(wet); }
     return { out, tail, wet, last: null, lastT: 0 };
   }
   function finishVoice(v) {
@@ -378,6 +386,80 @@ export const AU = (function () {
     const b = gn(d), o = osc('sine', 300 * k, t, 0.1, b); sw(o.frequency, t, 320 * k, 110 * k, 0.07); ad(b.gain, t, 0.4, 0.003, 0.07);
     grains(d, t + 0.08, 5, 0.32, 0.12, 0.006, 0.02, 2000, 4200, 6, 1);
   };
+  S.legendaryDrop = (d, t) => {
+    whoomp(d, t, 0.85, 0.75);
+    const notes = [74, 81, 86, 90];
+    for (let i = 0; i < notes.length; i++) {
+      const f = mtof(notes[i]), g = gn(d), ti = t + i * 0.035;
+      osc('sine', f, ti, 1.55, g); ad(g.gain, ti, 0.28 / (1 + i * 0.25), 0.005, 1.45);
+      const g2 = gn(d); osc('triangle', f * 2.003, ti, 0.7, g2); ad(g2.gain, ti, 0.08, 0.004, 0.6);
+    }
+    const anvil = gn(d); osc('triangle', 587.3, t, 0.35, anvil); ad(anvil.gain, t, 0.22, 0.002, 0.32);
+    grains(d, t + 0.08, 12, 1.1, 0.15, 0.01, 0.035, 2200, 6400, 6, 1);
+  };
+  S.setDrop = (d, t) => {
+    const notes = [69, 76, 81, 85];
+    for (let i = 0; i < notes.length; i++) {
+      const f = mtof(notes[i]), ti = t + i * 0.055, g = gn(d);
+      osc('sine', f, ti, 0.75, g); ad(g.gain, ti, 0.24, 0.004, 0.68);
+      const g2 = gn(d); osc('triangle', f * 1.5, ti, 0.4, g2); ad(g2.gain, ti, 0.06, 0.003, 0.35);
+    }
+    const sh = gn(d), sf = flt(sh, 'highpass', 3200); noi(t + 0.05, 0.55, sf, bufPink); ad(sh.gain, t + 0.05, 0.1, 0.04, 0.45);
+  };
+  S.shieldBreak = (d, t) => {
+    const sub = gn(d), o = osc('sine', 140, t, 0.36, sub); sw(o.frequency, t, 140, 38, 0.22); ad(sub.gain, t, 0.75, 0.003, 0.3);
+    const mt = gn(d), m = osc('triangle', 520, t, 0.28, mt); sw(m.frequency, t, 540, 210, 0.18); ad(mt.gain, t, 0.42, 0.002, 0.24);
+    grains(d, t, 14, 0.42, 0.38, 0.008, 0.03, 1200, 4400, 4, 1);
+  };
+  S.shieldBlock = (d, t) => {
+    const k = rr(0.92, 1.08);
+    const g1 = gn(d); osc('triangle', 620 * k, t, 0.14, g1); ad(g1.gain, t, 0.42, 0.002, 0.12);
+    const g2 = gn(d); osc('sine', 1180 * k, t, 0.11, g2); ad(g2.gain, t, 0.25, 0.002, 0.09);
+    const n = gn(d), f = flt(n, 'bandpass', 1800 * k, 3.2); noi(t, 0.09, f); ad(n.gain, t, 0.32, 0.002, 0.07);
+  };
+  S.perfectDodge = (d, t) => {
+    const w = gn(d), wf = flt(w, 'bandpass', 2200, 1.6); noi(t, 0.22, wf); sw(wf.frequency, t, 2200, 480, 0.2); ad(w.gain, t, 0.36, 0.006, 0.18);
+    const c = gn(d), o = osc('sine', 988, t + 0.03, 0.32, c); sw(o.frequency, t + 0.03, 988, 1480, 0.09); ad(c.gain, t + 0.03, 0.32, 0.004, 0.28);
+  };
+  S.backstab = (d, t) => {
+    const n = gn(d), nf = flt(n, 'bandpass', 3600, 1.5); noi(t, 0.18, nf); sw(nf.frequency, t, 3600, 900, 0.14); ad(n.gain, t, 0.5, 0.002, 0.14);
+    const b = gn(d), o = osc('sine', 130, t, 0.22, b); sw(o.frequency, t, 130, 45, 0.14); ad(b.gain, t, 0.65, 0.002, 0.18);
+    const hi = gn(d); osc('sine', 1568, t + 0.01, 0.26, hi); ad(hi.gain, t + 0.01, 0.18, 0.003, 0.22);
+  };
+  S.lockClick = (d, t) => {
+    const c1 = gn(d); osc('triangle', 1800, t, 0.06, c1); ad(c1.gain, t, 0.36, 0.001, 0.045);
+    const c2 = gn(d); osc('sine', 2600, t + 0.055, 0.09, c2); ad(c2.gain, t + 0.055, 0.32, 0.001, 0.075);
+    const ch = gn(d); osc('sine', 1318.5, t + 0.06, 0.18, ch); ad(ch.gain, t + 0.06, 0.2, 0.002, 0.15);
+  };
+  S.heartbeat = (d, t) => {
+    for (let i = 0; i < 2; i++) {
+      const ti = t + i * 0.19, pk = i === 0 ? 0.55 : 0.42;
+      const g = gn(d), o = osc('sine', 58, ti, 0.22, g); sw(o.frequency, ti, 58, 36, 0.16); ad(g.gain, ti, pk, 0.012, 0.16);
+      const n = gn(d), lf = flt(n, 'lowpass', 140); noi(ti, 0.14, lf, bufBrown); ad(n.gain, ti, pk * 0.35, 0.01, 0.11);
+    }
+  };
+  S.extractTick = (d, t, p) => {
+    const f = mtof(62 + Math.round(cl(p || 0, 0, 1) * 12));
+    const g = gn(d); osc('sine', f, t, 0.26, g); ad(g.gain, t, 0.3, 0.006, 0.22);
+    const g2 = gn(d); osc('sine', f * 2, t, 0.18, g2); ad(g2.gain, t, 0.09, 0.004, 0.15);
+  };
+  S.extractDone = (d, t) => {
+    const chord = [62, 69, 74, 78];
+    for (let i = 0; i < chord.length; i++) {
+      const f = mtof(chord[i]), ti = t + i * 0.05, g = gn(d);
+      osc('sine', f, ti, 1.45, g); ad(g.gain, ti, 0.28, 0.04, 1.3);
+      const g2 = gn(d); osc('triangle', f * 1.5, ti, 0.85, g2); ad(g2.gain, ti, 0.06, 0.03, 0.75);
+    }
+  };
+  S.step = (d, t, p) => {
+    // 玩家脚步：p = 0 正常行走，1 = 潜行（更轻更闷）。每次的音高、滤波频率和噪声起点都不同，避免"哒哒哒"的机械感
+    const soft = cl(+p || 0, 0, 1), k = rr(0.82, 1.22);
+    const g = gn(d), o = osc('sine', 84 * k, t, 0.07, g); sw(o.frequency, t, 94 * k, 54 * k, 0.05);
+    ad(g.gain, t, 0.26 * (1 - 0.5 * soft), 0.004, 0.05);
+    const n = gn(d), nf = flt(n, 'bandpass', rr(550, 1100) * k * (1 - 0.35 * soft), 0.9); noi(t, 0.11, nf);
+    ad(n.gain, t + 0.003, rr(0.38, 0.55) * (1 - 0.55 * soft), 0.006, rr(0.04, 0.075));
+    if (rnd() < 0.4 * (1 - soft)) grains(d, t + 0.012, 2 + ((rnd() * 2) | 0), 0.05, 0.05, 0.006, 0.016, 1400, 3000, 5, 1);
+  };
 
   const DEF = {
     bow: [S.bow, 0.05, 0.18, 1, 0.3, 0.55],
@@ -409,8 +491,55 @@ export const AU = (function () {
     beaconOut: [S.beaconOut, 1.5, 0.6, 3, 3.6, 0.85],
     ignite: [S.ignite, 0.15, 0.35, 2, 1.2, 0.7],
     splash: [S.splash, 0.09, 0.3, 0, 0.5, 0.5],
+    legendaryDrop: [S.legendaryDrop, 0.18, 0.6, 3, 2.0, 0.85],
+    setDrop: [S.setDrop, 0.14, 0.5, 2, 1.3, 0.75],
+    shieldBreak: [S.shieldBreak, 0.08, 0.35, 2, 0.75, 0.85],
+    shieldBlock: [S.shieldBlock, 0.05, 0.2, 1, 0.26, 0.65],
+    perfectDodge: [S.perfectDodge, 0.12, 0.35, 2, 0.48, 0.75],
+    backstab: [S.backstab, 0.07, 0.25, 2, 0.42, 0.8],
+    lockClick: [S.lockClick, 0.08, 0.2, 2, 0.3, 0.7],
+    heartbeat: [S.heartbeat, 0.45, 0.15, 0, 0.55, 0.55],
+    extractTick: [S.extractTick, 0.25, 0.45, 2, 0.4, 0.6],
+    extractDone: [S.extractDone, 0.4, 0.6, 3, 1.8, 0.8],
+    step: [S.step, 0.2, 0.06, 0, 0.16, 0.5],
   };
   const CAP = [16, 22, 28, 34];
+
+  // 音效压低权重：没列出的（界面、拾取、脚步、心跳、读条）不压音乐；1 = 最响（爆炸、号角、首领）
+  const DUCK = {
+    bow: 0.5, cannon: 0.9, explode: 1, charge: 0.2, zap: 0.8, clash: 0.7, slash: 0.6,
+    ratSqueal: 0.3, boneRattle: 0.5, squelch: 0.6, batScreech: 0.2, roar: 1, bossStep: 0.8, bossDie: 1,
+    hammer: 0.7, buildDone: 0.5, sell: 0.5, horn: 1, hornBoss: 1, footmanDie: 0.6,
+    crumble: 1, rise: 1, beaconOut: 1, ignite: 0.8, splash: 0.4, legendaryDrop: 1, setDrop: 0.8,
+    shieldBreak: 0.9, shieldBlock: 0.6, perfectDodge: 0.5, backstab: 0.9, extractDone: 0.8,
+  };
+  const DUCK_MUSIC = 0.5, DUCK_AMB = 0.22, DUCK_ATTACK = 0.025, DUCK_TAU = 0.45;
+  const duck = { amt: 0, mT: 1, aT: 1, until: -9, t0: -9 };
+
+  function has(name) { return !!DEF[name]; }
+
+  function duckLevel(target, t) { return t < duck.until ? target : 1 - (1 - target) * Math.exp(-(t - duck.until) / DUCK_TAU); }
+  function duckFor(name, g, t, len) {
+    const w = DUCK[name];
+    if (!(w > 0)) return;
+    const amt = w * cl(g, 0, 1.25);
+    if (amt < 0.15) return;
+    const mT = 1 - DUCK_MUSIC * amt, aT = 1 - DUCK_AMB * amt, hold = cl(len * 0.45, 0.25, 0.8);
+    const pm = nDuckM.gain, pa = nDuckA.gain;
+    if (t < duck.until + DUCK_TAU * 3 && amt <= duck.amt + 0.02 && t - duck.t0 > 0.15) {
+      // 上一次压低还没恢复完：更浅的音效不再往下压，只把当前电平多保持一会儿，连续命中不会"抽吸"
+      const lm = duckLevel(duck.mT, t), la = duckLevel(duck.aT, t);
+      if (lm <= mT && la <= aT) {
+        pm.cancelScheduledValues(t); pm.setValueAtTime(lm, t); pm.setTargetAtTime(1, t + hold, DUCK_TAU);
+        pa.cancelScheduledValues(t); pa.setValueAtTime(la, t); pa.setTargetAtTime(1, t + hold, DUCK_TAU);
+        duck.mT = lm; duck.aT = la; duck.until = t + hold;
+        return;
+      }
+    }
+    pm.cancelScheduledValues(t); pm.setTargetAtTime(mT, t, DUCK_ATTACK); pm.setTargetAtTime(1, t + hold, DUCK_TAU);
+    pa.cancelScheduledValues(t); pa.setTargetAtTime(aT, t, DUCK_ATTACK); pa.setTargetAtTime(1, t + hold, DUCK_TAU);
+    duck.amt = amt; duck.mT = mT; duck.aT = aT; duck.until = t + hold; duck.t0 = t;
+  }
 
   function play(name, pan, gain, p) {
     if (!api.ready) return;
@@ -425,6 +554,7 @@ export const AU = (function () {
     if (c >= CAP[df[3]]) return;
     last[name] = now;
     const t = now + 0.006 + rnd() * 0.014;
+    duckFor(name, g, t, df[4]);
     const v = voice(+pan || 0, cl(g, 0, 1.5) * df[5], df[2], nSfx);
     V = v;
     try { df[0](v.out, t, cl(+p || 0, 0, 1)); } catch {}
@@ -433,7 +563,7 @@ export const AU = (function () {
   }
 
   function startBeds() {
-    bed.windG = gn(nAmb, 0); bed.windG.connect(gn(nRevIn, 0.12));
+    bed.windG = gn(nAmb, 0); bed.windG.connect(gn(nRevAmb, 0.12));
     bed.gustG = gn(bed.windG, 0.7);
     for (let i = 0; i < 2; i++) { const lf = flt(flt(panNode(i ? 0.55 : -0.55, bed.gustG), 'highpass', 110, 0.5), 'lowpass', 420, 0.4); loopSrc(bufPink, gn(lf, 2.6), 0.8 + i * 0.13); bed.windLP.push(lf); }
     bed.whG = gn(bed.gustG, 0); bed.whF = flt(bed.whG, 'bandpass', 800, 7); loopSrc(bufPink, gn(bed.whF, 3), 1.0);
@@ -441,8 +571,8 @@ export const AU = (function () {
     const hiss = flt(flt(gn(bed.fireG, 0.1), 'lowpass', 4500), 'highpass', 900); loopSrc(bufWhite, hiss, 1.0);
     const roarG = gn(bed.fireG, 0.32), roarF = flt(flt(roarG, 'highpass', 75, 0.5), 'lowpass', 280, 0.5); loopSrc(bufBrown, roarF, 1.0);
     loopOsc('sine', 6.7, gn(roarG.gain, 0.1)); loopOsc('sine', 2.3, gn(roarG.gain, 0.07));
-    bed.popBus = gn(bed.fireG, 2.0); bed.popBus.connect(gn(nRevIn, 0.1));
-    bed.droneG = gn(nMusic, 0); bed.droneG.connect(gn(nRevIn, 0.3));
+    bed.popBus = gn(bed.fireG, 2.0); bed.popBus.connect(gn(nRevAmb, 0.1));
+    bed.droneG = gn(nMusic, 0); bed.droneG.connect(gn(nRevMus, 0.3));
     bed.droneLP = flt(bed.droneG, 'lowpass', 300, 0.6);
     const dv = gn(null, 4); loopOsc('sine', 4.9, dv);
     [[73.42, -5, 0.5], [73.42, 6, 0.5], [36.71, 0, 0.3], [110.0, 3, 0.12]].forEach((a) => { const o = loopOsc('sawtooth', a[0], gn(bed.droneLP, a[2])); o.detune.value = a[1]; dv.connect(o.detune); });
@@ -536,13 +666,17 @@ export const AU = (function () {
     lim.threshold.value = -8; lim.knee.value = 4; lim.ratio.value = 16; lim.attack.value = 0.002; lim.release.value = 0.18;
     lim.connect(ctx.destination);
     const sh = (dest, type, f, g, q) => { const b = flt(dest, type, f, q); b.gain.value = g; return b; };
-    nMaster = gn(sh(sh(sh(flt(flt(lim, 'highpass', 32, 0.7), 'highpass', 32, 0.7), 'highshelf', 3000, 6), 'peaking', 1200, 3, 0.7), 'lowshelf', 180, -10), 0); nMaster.gain.setValueAtTime(0.0001, ctx.currentTime); nMaster.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.6);
+    nMaster = gn(sh(sh(sh(flt(flt(lim, 'highpass', 32, 0.7), 'highpass', 32, 0.7), 'highshelf', 3000, 6), 'peaking', 1200, 3, 0.7), 'lowshelf', 180, -10), 0); nMaster.gain.setValueAtTime(0.0001, ctx.currentTime); nMaster.gain.linearRampToValueAtTime(MIX.master * vol.master, ctx.currentTime + 0.6);
+    fadeEnd = ctx.currentTime + 0.6;
     nMute = gn(nMaster, api.muted ? 0 : 1);
-    nSfx = gn(nMute, 1); nAmb = gn(nMute, 0.9); nMusic = gn(nMute, 0.5);
+    // 压低节点：音乐和环境声先过 nDuckM / nDuckA，再到各自的总线增益
+    nDuckM = gn(nMute, 1); nDuckA = gn(nMute, 1);
+    nSfx = gn(nMute, MIX.sfx * vol.sfx); nAmb = gn(nDuckA, MIX.amb * vol.sfx); nMusic = gn(nDuckM, MIX.music * vol.music);
     makeBuffers();
     const conv = ctx.createConvolver(); conv.buffer = makeImpulse();
     conv.connect(gn(nMute, 0.5));
-    nRevIn = gn(null, 1); nRevIn.connect(flt(conv, 'highpass', 120));
+    const revIn = flt(conv, 'highpass', 120);
+    nRevIn = gn(revIn, vol.sfx); nRevMus = gn(nDuckM, vol.music); nRevAmb = gn(nDuckA, vol.sfx);
     startBeds();
     mus.nextChord = ctx.currentTime + 1.5; mus.chord = 0;
   }
@@ -567,6 +701,38 @@ export const AU = (function () {
     api.muted = !!b;
     if (ctx && nMute) nMute.gain.setTargetAtTime(api.muted ? 0 : 1, ctx.currentTime, 0.06);
   }
+  function loadVolumes() {
+    const v = STORAGE.getJSON(STORAGE_KEYS.vol, null);
+    if (!v) return;
+    for (const k of VOL_KEYS) {
+      const n = Number(v[k]);
+      if (v[k] !== null && v[k] !== undefined && v[k] !== '' && Number.isFinite(n)) vol[k] = cl(n, 0, 1);
+    }
+  }
+  function applyVolumes(tc) {
+    if (!ctx || !nMaster) return;
+    const now = ctx.currentTime, k = tc === undefined ? 0.05 : tc;
+    // 开机淡入还没走完时插入 setTarget 会和淡入的 linearRamp 冲突：能停在当前值就停，不能就等淡入结束后再改主音量
+    if (now >= fadeEnd) nMaster.gain.setTargetAtTime(MIX.master * vol.master, now, k);
+    else if (nMaster.gain.cancelAndHoldAtTime) { nMaster.gain.cancelAndHoldAtTime(now); nMaster.gain.setTargetAtTime(MIX.master * vol.master, now, k); }
+    nSfx.gain.setTargetAtTime(MIX.sfx * vol.sfx, now, k);
+    nAmb.gain.setTargetAtTime(MIX.amb * vol.sfx, now, k);
+    nMusic.gain.setTargetAtTime((MIX.music + MIX.tension * cur.tension) * vol.music, now, k);
+    nRevIn.gain.setTargetAtTime(vol.sfx, now, k);
+    nRevMus.gain.setTargetAtTime(vol.music, now, k);
+    nRevAmb.gain.setTargetAtTime(vol.sfx, now, k);
+    app.tension = cur.tension; // 免得 update() 紧接着用旧音量把音乐增益重设回去
+  }
+  function setVolumes(v) {
+    if (!v || typeof v !== 'object') return;
+    for (const k of VOL_KEYS) {
+      const n = Number(v[k]);
+      if (v[k] !== null && v[k] !== undefined && v[k] !== '' && Number.isFinite(n)) vol[k] = cl(n, 0, 1);
+    }
+    STORAGE.setJSON(STORAGE_KEYS.vol, { master: vol.master, music: vol.music, sfx: vol.sfx });
+    applyVolumes(0.05);
+  }
+  function getVolumes() { return { master: vol.master, music: vol.music, sfx: vol.sfx }; }
   function setP(key, param, v, now) { if (Math.abs(v - app[key]) > 0.004) { app[key] = v; param.setTargetAtTime(v, now, 0.12); } }
   function update(dt) {
     if (!ctx) return;
@@ -581,7 +747,7 @@ export const AU = (function () {
       app.tension = cur.tension;
       bed.droneG.gain.setTargetAtTime(cur.tension * 0.1, now, 0.3);
       bed.droneLP.frequency.setTargetAtTime(280 + 220 * cur.tension, now, 0.3);
-      nMusic.gain.setTargetAtTime(0.5 + 0.15 * cur.tension, now, 0.3);
+      nMusic.gain.setTargetAtTime((MIX.music + MIX.tension * cur.tension) * vol.music, now, 0.3);
     }
     bed.timer -= dt;
     if (bed.timer <= 0) {
@@ -600,5 +766,6 @@ export const AU = (function () {
     musicTick(now);
   }
 
+  loadVolumes();
   return api;
 })();

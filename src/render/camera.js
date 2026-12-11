@@ -9,6 +9,7 @@ export const CAM = {
   x: 0, y: 0, z: 0,
   zoom: 1.52,
   targetZoom: 1.52,
+  zoomPulse: 0,
   base: 27,
   aspect: 1.6,
 };
@@ -17,6 +18,10 @@ const _cr = new THREE.Vector3();
 const _cu = new THREE.Vector3();
 const _cd = new THREE.Vector3();
 const _ct = new THREE.Vector3();
+
+export function pulseCamera(amount = 0.05) {
+  CAM.zoomPulse = Math.min(0.14, Math.max(CAM.zoomPulse || 0, amount));
+}
 
 export function applyCamera(R, shakeX = 0, shakeY = 0) {
   const cam = R.cam;
@@ -65,37 +70,46 @@ export function applyCamera(R, shakeX = 0, shakeY = 0) {
   R.dofD = 26 * (_cd.x + _cd.z) - _ct.y * _cd.y;
 }
 
-export function updateCamera(dt, ctx = {}) {
-  const { phase, hero, B, uiBlocked, isTouch, moveInput, aimWorld, inside } = ctx;
-  const away = phase === 'crumble' || phase === 'rise';
+export function snapCamera(hero, B) {
   let tx = hero ? hero.x : (B ? B.gate.x : 0);
   let tz = hero ? hero.z : (B ? B.gate.z : 0);
-  let ty = hero ? hero.y + 0.4 : (B ? B.keepY + 0.4 : 0.4);
-  if (away && phase === 'rise' && B) {
-    tx = B.gate.x;
-    tz = B.gate.z;
-    ty = (B.keepY || 0) - 1.2;
-  }
-  if (!away && hero) {
-    if (!uiBlocked && !hero.skillChoice && !hero.dead) {
-      if (isTouch && moveInput) {
-        tx += moveInput[0] * 1.35;
-        tz += moveInput[1] * 1.35;
-      } else if (inside && aimWorld) {
-        const dx = clamp(aimWorld.x - hero.x, -8, 8);
-        const dz = clamp(aimWorld.z - hero.z, -8, 8);
-        tx += dx * 0.08;
-        tz += dz * 0.08;
-      }
-    }
+  const ty = hero ? hero.y + 0.4 : (B ? B.keepY + 0.4 : 0.4);
+  if (hero) {
     const panLim = BH - 3;
     tx = clamp(tx, -panLim, panLim);
     tz = clamp(tz, -panLim, panLim);
   }
-  const rate = away ? 2.2 : 6.8;
-  CAM.x = damp(CAM.x, tx, rate, dt);
-  CAM.z = damp(CAM.z, tz, rate, dt);
+  CAM.x = tx;
+  CAM.y = ty;
+  CAM.z = tz;
+  CAM.zoomPulse = 0;
+  CAM.zoom = CAM.targetZoom || 1.52;
+}
+
+export function updateCamera(dt, ctx = {}) {
+  const { phase, hero, uiBlocked, isTouch, moveInput, aimWorld, inside } = ctx;
+  if (phase === 'loading' || !hero) return;
+  let tx = hero.x;
+  let tz = hero.z;
+  const ty = hero.y + 0.4;
+  if (!uiBlocked && !hero.skillChoice && !hero.dead) {
+    if (isTouch && moveInput) {
+      tx += moveInput[0] * 1.35;
+      tz += moveInput[1] * 1.35;
+    } else if (inside && aimWorld) {
+      const dx = clamp(aimWorld.x - hero.x, -8, 8);
+      const dz = clamp(aimWorld.z - hero.z, -8, 8);
+      tx += dx * 0.08;
+      tz += dz * 0.08;
+    }
+  }
+  const panLim = BH - 3;
+  tx = clamp(tx, -panLim, panLim);
+  tz = clamp(tz, -panLim, panLim);
+  CAM.x = damp(CAM.x, tx, 6.8, dt);
+  CAM.z = damp(CAM.z, tz, 6.8, dt);
   CAM.y = damp(CAM.y, ty, 4.0, dt);
-  const wantZ = away ? 0.78 : (CAM.targetZoom || 1.52);
-  CAM.zoom = damp(CAM.zoom, wantZ, away ? 2.4 : 7.5, dt);
+  CAM.zoomPulse = damp(CAM.zoomPulse || 0, 0, 14, dt);
+  const wantZ = (CAM.targetZoom || 1.52) + CAM.zoomPulse;
+  CAM.zoom = damp(CAM.zoom, wantZ, CAM.zoomPulse > 0.005 ? 18 : 7.5, dt);
 }

@@ -1,5 +1,6 @@
 // V1.3 敌人 4 态感知状态机（驻守或巡逻 -> 警觉 -> 战斗 -> 回归）与噪音系统
 import { PI, TAU, clamp, angDamp, rnd, rr } from '../core/util.js';
+import { BUS } from '../core/bus.js';
 import { G } from './state.js';
 import { isHeroLit } from './fog.js';
 
@@ -131,6 +132,17 @@ export function canMonsterSeeHero(m, h, B) {
   return { seen: true, dist, immediate: false, lit };
 }
 
+function nearestExitPos(x, z) {
+  let best = G.portal || null;
+  let bd = best ? Math.hypot(best.x - x, best.z - z) : 1e9;
+  for (const e of (G.exits || [])) {
+    if (!e || !e.alive) continue;
+    const d = Math.hypot(e.x - x, e.z - z);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return best;
+}
+
 // 4 态感知更新：返回非战斗时的移动目标 { x, z, spdScale } 或 null
 export function updateMonsterAI(m, dt, h, B = G.B) {
   if (!m.aiState) initMonsterAI(m);
@@ -139,12 +151,16 @@ export function updateMonsterAI(m, dt, h, B = G.B) {
 
   const sight = canMonsterSeeHero(m, h, B);
 
-  // 崩塌开始后：未死且不在战斗的怪朝最近撤离点搜索
-  if (G.collapse && m.aiState === 'idle' && G.portal) {
-    m.aiState = 'alert';
-    m.alert = 60;
-    m.investX = G.portal.x;
-    m.investZ = G.portal.z;
+  // 崩塌开始后：未死且不在战斗的怪持续围猎英雄或封锁最近的撤离点（不再衰减脱战）
+  if (G.collapse && m.aiState !== 'combat') {
+    const heroClose = h && !h.dead && Math.hypot(h.x - m.x, h.z - m.z) <= 45;
+    const target = heroClose ? h : nearestExitPos(m.x, m.z);
+    if (target) {
+      m.aiState = 'alert';
+      m.alert = Math.max(m.alert || 0, 68);
+      m.investX = target.x;
+      m.investZ = target.z;
+    }
   }
 
   if (m.aiState === 'combat') {
@@ -157,7 +173,8 @@ export function updateMonsterAI(m, dt, h, B = G.B) {
     } else {
       m.lostSightT = (m.lostSightT || 0) + dt;
     }
-    if ((maxRange > 0 && homeDist > maxRange) || m.lostSightT > 4.0) {
+    const lostLimit = G.collapse ? 6.0 : 4.0;
+    if ((!G.collapse && maxRange > 0 && homeDist > maxRange) || m.lostSightT > lostLimit) {
       m.aiState = 'return';
       m.aggro = false;
       m.alert = 0;
@@ -181,24 +198,32 @@ export function updateMonsterAI(m, dt, h, B = G.B) {
       m.aiState = 'combat';
       m.aggro = true;
       m.lostSightT = 0;
+      BUS.emit('ui:soundCue', { x: m.x, z: m.z, kind: 'combat', color: '#ff5247', dur: 1.5 });
       alertNearbyAllies(m, m.role === 'roamer' ? 16 : 12, h.x, h.z);
       return null;
     }
-    if (m.alert > 0 && m.aiState !== 'alert') m.aiState = 'alert';
+    if (m.alert > 0 && m.aiState !== 'alert') {
+      m.aiState = 'alert';
+      BUS.emit('ui:soundCue', { x: m.x, z: m.z, kind: 'alert', color: '#ffcf54', dur: 1.1 });
+    }
   } else if (m.aiState === 'alert') {
-    m.alert = Math.max(0, (m.alert || 0) - role.decay * dt);
-    if (m.alert <= 0) {
-      m.aiState = 'return';
+    if (G.collapse) {
+      m.alert = Math.max(65, m.alert || 0);
+    } else {
+      m.alert = Math.max(0, (m.alert || 0) - role.decay * dt);
+      if (m.alert <= 0) {
+        m.aiState = 'return';
+      }
     }
   }
 
   if (m.aiState === 'alert') {
     const id = Math.hypot(m.investX - m.x, m.investZ - m.z);
     if (m.alert >= 50 && id > 1.2) {
-      // 驻守者/精英不超出自身驻点半径太多
+      // 驻守者/精英平时不超出自身驻点半径；崩塌后全图破限封锁撤离点
       const hDist = Math.hypot(m.investX - m.homeX, m.investZ - m.homeZ);
-      if (role.leash <= 0 || hDist <= role.leash) {
-        return { x: m.investX, z: m.investZ, spdScale: m.rushFromShotT > 0 ? 1.3 : 0.72 };
+      if (G.collapse || role.leash <= 0 || hDist <= role.leash) {
+        return { x: m.investX, z: m.investZ, spdScale: m.rushFromShotT > 0 ? 1.3 : (G.collapse ? 0.88 : 0.72) };
       }
     }
     // 未过 50% 或已到达调查点：停下转向动静方向

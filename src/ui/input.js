@@ -2,6 +2,7 @@ import { clamp } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { CAM } from '../render/camera.js';
+import { fxTimed } from '../render/fx.js';
 import { AU } from '../audio/synth.js';
 import { G, CAMP } from '../gameplay/state.js';
 import { pickMonsterAt } from '../gameplay/combat.js';
@@ -10,40 +11,95 @@ import {
   chooseSkillCard, replaceSkillSlot, cancelReplaceSkill,
   selectOrConfirmSkillCard, selectOrConfirmReplaceSlot,
 } from '../gameplay/skill-tree.js';
-import { departRaid, returnToCamp, setStartFloor } from '../gameplay/camp.js';
+import { RAID_MAP_ORDER, isMapUnlocked } from '../data/maps.js';
+import { departRaid, returnToCamp, setStartFloor, selectRaidMap } from '../gameplay/camp.js';
 import { swapWeaponSlot } from '../gameplay/inventory.js';
 import { beginExtract, useRiftDeep } from '../gameplay/raid.js';
+import { takeAllContainerItems } from '../gameplay/containers.js';
 import {
-  U, JOY_DEAD_R, mapClient, safeInsets, joyMaxR, triggerBtnFlash,
-  proj, screenToWorld, getAimWorld, getMoveInput, dropTouches,
+  U, JOY_DEAD_R, INV_MOUSE_DRAG_PX, INV_TOUCH_CANCEL_PX, mapClient, safeInsets, joyMaxR, triggerBtnFlash,
+  proj, screenToWorld, getAimWorld, getMoveInput, dropTouches, hasOpenModal,
   castSlotWithFeedback, tryInteract, commitInvMoveAt, rotateActiveInvItem,
+  toggleInventory, toggleWorldMap, closeLootModal,
+  pickInteractableAt, requestInteractTarget, clearPendingInteract,
 } from './context.js';
 import { findHitAt } from './primitives.js';
 import { openCampTab } from './camp.js';
+import { closeSettings, settingsSliderDrag } from './settings.js';
+
+// 搜刮弹窗开着时的按键：关闭 / 一键拿取 / 空格闪避 / 喝药。调用方处理完后直接 return。
+function handleLootKeys(e) {
+  if (e.code === 'Escape' || e.code === 'KeyE' || e.code === 'KeyB' || e.code === 'KeyI' || e.code === 'Tab') {
+    e.preventDefault();
+    closeLootModal();
+    return;
+  }
+  if (e.code === 'KeyF') {
+    e.preventDefault();
+    const res = takeAllContainerItems(U.lootTarget.target);
+    if (res.left === 0) closeLootModal();
+    return;
+  }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    closeLootModal();
+    const mv = getMoveInput();
+    const aim = getAimWorld();
+    if (G.hero && !G.hero.dead && G.phase === 'play') {
+      triggerHeroDodge(mv[0] || (aim.x - G.hero.x), mv[1] || (aim.z - G.hero.z));
+    }
+    return;
+  }
+  if ((e.code === 'KeyR' || e.code === 'Digit4') && G.hero && !G.hero.dead && G.phase === 'play') {
+    useHealthPotion();
+  }
+}
 
 export function handlePrimaryWorldDown(gx, gy, shiftHeld) {
-  const aim = screenToWorld(gx, gy, G.hero ? G.hero.y : 0.4);
-  const picked = pickMonsterAt(aim.x, aim.z, gx, gy, proj);
+  const h = G.hero;
+  if (!h || h.dead) return;
+  const aim = screenToWorld(gx, gy, h.y);
+  const picked = G.scene === 'raid' ? pickMonsterAt(aim.x, aim.z, gx, gy, proj) : null;
   if (shiftHeld) {
-    if (G.hero) {
-      G.hero.lmbMode = 'attack';
-      G.hero.targetMon = null;
-      G.hero.moveTarget = null;
-    }
+    clearPendingInteract();
+    h.lmbMode = 'attack';
+    h.targetMon = null;
+    h.moveTarget = null;
     U.lmbDown = true;
-    // 不在按下瞬间立刻挥砍：由 updateHero 判定短按轻击 vs 长按 >=0.22s 直接蓄力重击
-  } else if (picked && G.hero) {
-    G.hero.lmbMode = 'attack';
-    G.hero.targetMon = picked;
-    G.hero.moveTarget = null;
-    U.lmbDown = true;
-  } else if (G.hero) {
-    G.hero.lmbMode = 'move';
-    G.hero.targetMon = null;
-    G.hero.moveTarget = { x: aim.x, z: aim.z };
-    G.hero.stuckT = 0;
-    U.lmbDown = true;
+    return;
   }
+  const inter = pickInteractableAt(aim.x, aim.z, gx, gy);
+  if (inter && (!picked || G.scene === 'camp')) {
+    if (requestInteractTarget(inter)) {
+      fxTimed(4, inter.x, (inter.obj.y || 0) + 0.08, inter.z, 1.3, 1.3, 1.8, 1.4, 0.5, 0.55, 0.25, { ground: true });
+    }
+    return;
+  }
+  if (G.scene !== 'raid') return;
+  // 左键专职攻击/蓄力（指哪打哪，点空地不会误冲脸）；点到怪则自动追进射程攻击
+  clearPendingInteract();
+  h.lmbMode = 'attack';
+  h.targetMon = picked || null;
+  h.moveTarget = null;
+  U.lmbDown = true;
+}
+
+export function handleSecondaryWorldDown(gx, gy) {
+  const h = G.hero;
+  if (!h || h.dead) return;
+  if (U.ctrlMode === 'wasd') {
+    U.rmbDown = true;
+    castSlotWithFeedback(0);
+    return;
+  }
+  const aim = screenToWorld(gx, gy, h.y);
+  clearPendingInteract();
+  h.targetMon = null;
+  h.moveTarget = { x: aim.x, z: aim.z };
+  h.stuckT = 0;
+  U.rmbDown = true;
+  const gy0 = G.B && G.B.heightAt ? G.B.heightAt(aim.x, aim.z) : h.y;
+  fxTimed(4, aim.x, gy0 + 0.08, aim.z, 1.1, 1.1, 0.9, 1.8, 1.5, 0.5, 0.22, { ground: true });
 }
 
 export function initInput(resizeFn) {
@@ -57,9 +113,17 @@ export function initInput(resizeFn) {
     U.mx = p[0];
     U.my = p[1];
     U.inside = true;
-    if (U.lmbDown && U.invOpen && U.invMove && !U.invMove.tapMode && !U.invMove.dragging) {
-      if (Math.hypot(U.mx - U.invMove.startX, U.my - U.invMove.startY) > 6) {
-        U.invMove.dragging = true;
+    if (U._settingsDrag) settingsSliderDrag(U.mx);
+    if (U.invOpen && U.invMove && U.invMove.touchId === null) {
+      if (e.buttons !== undefined && (e.buttons & 1) === 0) {
+        U.invMove = null;
+      } else {
+        U.invMove.curX = U.mx;
+        U.invMove.curY = U.my;
+        if (!U.invMove.dragging && Math.hypot(U.mx - U.invMove.startX, U.my - U.invMove.startY) > INV_MOUSE_DRAG_PX) {
+          U.invMove.dragging = true;
+          U.invConfirm = null;
+        }
       }
     }
   });
@@ -67,7 +131,9 @@ export function initInput(resizeFn) {
   document.addEventListener('mouseleave', () => {
     U.inside = false;
     U.lmbDown = false;
+    U.rmbDown = false;
     U.invMove = null;
+    U._settingsDrag = null;
     if (U._mouseHoldAtk) {
       U._mouseHoldAtk = false;
       U._touchAtkDown = false;
@@ -83,7 +149,7 @@ export function initInput(resizeFn) {
     U.my = p[1];
     U.inside = true;
 
-    const hit = findHitAt(U.mx, U.my, false);
+    const hit = findHitAt(U.mx, U.my, false, e.button);
     if (hit) {
       if (hit.opts && hit.opts.flashId) triggerBtnFlash(hit.opts.flashId);
       if (hit.opts && hit.opts.holdAtk && e.button === 0) {
@@ -91,18 +157,20 @@ export function initInput(resizeFn) {
         U._mouseHoldAtk = true;
         if (G.hero) G.hero.lmbMode = 'attack';
       }
-      hit.fn(e.button);
+      hit.fn(e.button, U.mx, U.my, null);
       return;
     }
 
-    if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.phase !== 'play') {
+    if (hasOpenModal() || G.paused || G.phase !== 'play') {
       return;
     }
 
     if (e.button === 0) {
       handlePrimaryWorldDown(U.mx, U.my, U.keys.has('ShiftLeft') || U.keys.has('ShiftRight'));
     } else if (e.button === 2) {
-      U.rmbDown = true;
+      handleSecondaryWorldDown(U.mx, U.my);
+    } else if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
       castSlotWithFeedback(0);
     }
   });
@@ -110,8 +178,9 @@ export function initInput(resizeFn) {
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
       U.lmbDown = false;
-      if (U.invOpen && U.invMove && !U.invMove.tapMode) {
-        if (U.invMove.dragging) commitInvMoveAt(U.mx, U.my);
+      U._settingsDrag = null;
+      if (U.invMove && U.invMove.touchId === null) {
+        if (U.invOpen && U.invMove.dragging) commitInvMoveAt(U.invMove.curX, U.invMove.curY);
         else U.invMove = null;
       }
       if (U._mouseHoldAtk) {
@@ -126,10 +195,28 @@ export function initInput(resizeFn) {
   window.addEventListener('touchstart', (e) => {
     if (AU && AU.unlock) AU.unlock();
     U._isTouch = true;
+    U.inside = false;
     for (let k = 0; k < e.changedTouches.length; k++) {
       const t = e.changedTouches[k];
       const p = mapClient(t.clientX, t.clientY);
       const gx = p[0], gy = p[1];
+      if (
+        U._scrollArea && !U._listScroll
+        && (U.campTab === 'stash' || U.campTab === 'license' || (U.lootTarget && U._scrollArea.kind === 'loot'))
+        && (U._scrollArea.kind === U.campTab || (U.lootTarget && U._scrollArea.kind === 'loot'))
+        && gx >= U._scrollArea.x && gx <= U._scrollArea.x + U._scrollArea.w
+        && gy >= U._scrollArea.y && gy <= U._scrollArea.y + U._scrollArea.h
+      ) {
+        U._listScroll = {
+          touchId: t.identifier,
+          kind: U._scrollArea.kind,
+          startY: gy,
+          startScroll: U._scrollArea.kind === 'stash' ? U.campScroll : (U._scrollArea.kind === 'loot' ? U.lootScroll : U.licenseScroll),
+          step: U._scrollArea.step,
+          max: U._scrollArea.max,
+          moved: false,
+        };
+      }
       const h = findHitAt(gx, gy, true);
       if (h) {
         e.preventDefault();
@@ -139,10 +226,11 @@ export function initInput(resizeFn) {
           U._touchAtkDown = true;
           if (G.hero) G.hero.lmbMode = 'attack';
         }
-        h.fn(0);
+        h.fn(0, gx, gy, t.identifier);
         continue;
       }
-      if ((G.hero && G.hero.skillChoice) || U.forgeOpen || U.invOpen || U.worldMapOpen || U.campTab || U.riftSel || G.paused || G.phase !== 'play') {
+      if (hasOpenModal() || G.paused || G.phase !== 'play') {
+        e.preventDefault();
         continue;
       }
       if (U._joy.id === null) {
@@ -162,9 +250,50 @@ export function initInput(resizeFn) {
   }, { passive: false });
 
   window.addEventListener('touchmove', (e) => {
-    if (U._joy.id === null && U._atkTouchId === null) return;
+    if (
+      U._joy.id === null
+      && U._atkTouchId === null
+      && !U._settingsDrag
+      && !(U.invMove && U.invMove.touchId !== null)
+      && !(U._listScroll && U._listScroll.touchId !== null)
+    ) return;
     for (let k = 0; k < e.changedTouches.length; k++) {
       const t = e.changedTouches[k];
+      if (U._settingsDrag && t.identifier === U._settingsDrag.touchId) {
+        e.preventDefault();
+        const p = mapClient(t.clientX, t.clientY);
+        settingsSliderDrag(p[0]);
+        continue;
+      }
+      if (U.invMove && t.identifier === U.invMove.touchId) {
+        e.preventDefault();
+        const p = mapClient(t.clientX, t.clientY);
+        const gx = p[0], gy = p[1];
+        U.invMove.curX = gx;
+        U.invMove.curY = gy;
+        if (!U.invMove.dragging && Math.hypot(gx - U.invMove.startX, gy - U.invMove.startY) > INV_TOUCH_CANCEL_PX) {
+          U.invMove = null;
+        }
+        continue;
+      }
+      if (U._listScroll && t.identifier === U._listScroll.touchId) {
+        e.preventDefault();
+        const p = mapClient(t.clientX, t.clientY);
+        const gy = p[1];
+        const dy = gy - U._listScroll.startY;
+        if (Math.abs(dy) > 10) U._listScroll.moved = true;
+        if (U._listScroll.moved) {
+          const next = clamp(
+            U._listScroll.startScroll - Math.round(dy / Math.max(1, U._listScroll.step)),
+            0,
+            U._listScroll.max,
+          );
+          if (U._listScroll.kind === 'stash') U.campScroll = next;
+          else if (U._listScroll.kind === 'loot') U.lootScroll = next;
+          else if (U._listScroll.kind === 'license') U.licenseScroll = next;
+        }
+        continue;
+      }
       if (t.identifier === U._atkTouchId) {
         e.preventDefault();
         continue;
@@ -212,6 +341,20 @@ export function initInput(resizeFn) {
   const endTouch = (e) => {
     for (let k = 0; k < e.changedTouches.length; k++) {
       const t = e.changedTouches[k];
+      if (U._settingsDrag && t.identifier === U._settingsDrag.touchId) {
+        U._settingsDrag = null;
+      }
+      if (U.invMove && t.identifier === U.invMove.touchId) {
+        if (e.type === 'touchend' && U.invOpen && U.invMove.dragging) {
+          const p = mapClient(t.clientX, t.clientY);
+          commitInvMoveAt(p[0], p[1]);
+        } else {
+          U.invMove = null;
+        }
+      }
+      if (U._listScroll && t.identifier === U._listScroll.touchId) {
+        U._listScroll = null;
+      }
       if (t.identifier === U._atkTouchId) {
         U._atkTouchId = null;
         U._touchAtkDown = false;
@@ -219,7 +362,7 @@ export function initInput(resizeFn) {
       }
       if (t.identifier === U._joy.id) {
         const j = U._joy;
-        if (e.type === 'touchend' && !j.moved && (G.t - j.downT) < 0.24 && G.phase === 'play' && G.hero && !G.hero.dead && !G.paused && !U.invOpen && !U.forgeOpen && !G.hero.skillChoice) {
+        if (e.type === 'touchend' && !j.moved && (G.t - j.downT) < 0.24 && G.phase === 'play' && G.hero && !G.hero.dead && !G.paused && !hasOpenModal()) {
           const p = mapClient(t.clientX, t.clientY);
           const aim = screenToWorld(p[0], p[1], G.hero.y);
           const picked = pickMonsterAt(aim.x, aim.z, p[0], p[1], proj);
@@ -242,13 +385,23 @@ export function initInput(resizeFn) {
   window.addEventListener('wheel', (e) => {
     if (U.campTab === 'stash') { U.campScroll += Math.sign(e.deltaY); return; }
     if (U.campTab === 'license') { U.licenseScroll += Math.sign(e.deltaY); return; }
-    if (U.invOpen || U.forgeOpen || U.worldMapOpen || U.riftSel || (G.hero && G.hero.skillChoice)) return;
+    if (U.lootTarget) { U.lootScroll = Math.max(0, (U.lootScroll || 0) + Math.sign(e.deltaY)); return; }
+    if (hasOpenModal()) return;
     CAM.targetZoom = clamp((CAM.targetZoom || 1.52) - Math.sign(e.deltaY) * 0.14, 0.95, 2.35);
   }, { passive: true });
 
   window.addEventListener('keydown', (e) => {
     if (AU && AU.unlock) AU.unlock();
     U.keys.add(e.code);
+
+    // 设置面板开着：只有 Esc 有用（关闭面板），其余按键先不响应
+    if (U.settingsOpen) {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        closeSettings();
+      }
+      return;
+    }
 
     if (G.hero && G.hero.skillChoice) {
       const ch = G.hero.skillChoice;
@@ -262,7 +415,9 @@ export function initInput(resizeFn) {
         else if (!rc && ch.selectedIdx >= 0) chooseSkillCard(ch.selectedIdx);
         return;
       }
-      if (e.code === 'Escape') {
+      if (U.lootTarget) { handleLootKeys(e); return; }
+
+    if (e.code === 'Escape') {
         if (rc) cancelReplaceSkill();
         else if (ch.selectedIdx >= 0) {
           ch.selectedIdx = -1;
@@ -288,23 +443,30 @@ export function initInput(resizeFn) {
     // 站在裂隙旁的选择：撤离还是深入（营地里是出发）
     if (U.riftSel) {
       const t = U.riftSel;
-      // 出发面板里：左右方向键换起始层
-      if (G.scene === 'camp' && (e.code === 'ArrowLeft' || e.code === 'BracketLeft')) { setStartFloor(CAMP.startFloor - 1); return; }
-      if (G.scene === 'camp' && (e.code === 'ArrowRight' || e.code === 'BracketRight')) { setStartFloor(CAMP.startFloor + 1); return; }
+      // 出发面板里：左右方向键切换已解锁战区
+      if (G.scene === 'camp' && (e.code === 'ArrowLeft' || e.code === 'BracketLeft' || e.code === 'ArrowRight' || e.code === 'BracketRight')) {
+        const unlocked = RAID_MAP_ORDER.filter(id => isMapUnlocked(id, CAMP));
+        if (unlocked.length > 1) {
+          const curIdx = Math.max(0, unlocked.indexOf(CAMP.selectedMap || unlocked[0]));
+          const dir = (e.code === 'ArrowLeft' || e.code === 'BracketLeft') ? -1 : 1;
+          selectRaidMap(unlocked[(curIdx + dir + unlocked.length) % unlocked.length]);
+        }
+        return;
+      }
       if (e.code === 'Digit1' || e.code === 'Numpad1') {
-        U.riftSel = null;
-        if (G.scene === 'camp') departRaid();
-        else beginExtract(t);
+        if (G.scene === 'camp') { U.riftSel = null; departRaid(); }
+        else if (beginExtract(t)) { U.riftSel = null; }
         return;
       }
       if (e.code === 'Digit2' || e.code === 'Numpad2') {
-        U.riftSel = null;
-        useRiftDeep(t);
+        if (G.scene === 'raid' && useRiftDeep(t)) { U.riftSel = null; }
         return;
       }
       if (e.code === 'Escape' || e.code === 'KeyE') { U.riftSel = null; return; }
       return;
     }
+
+    if (U.lootTarget) { handleLootKeys(e); return; }
 
     if (e.code === 'Escape') {
       if (U.campTab) { U.campTab = null; U.campConfirm = null; U.campMissingSlots = null; return; }
@@ -329,21 +491,29 @@ export function initInput(resizeFn) {
     if (e.code === 'KeyI' || e.code === 'KeyB' || e.code === 'Tab') {
       e.preventDefault();
       if (G.scene === 'camp') openCampTab('stash');
-      else {
-        U.invOpen = !U.invOpen;
-        if (U.invOpen) { U.forgeOpen = false; U.worldMapOpen = false; }
-        else { U.invConfirm = null; U.invMove = null; }
-      }
+      else toggleInventory();
       return;
     }
     if (G.scene === 'camp' && G.phase === 'play') {
-      if (e.code === 'KeyG') { U.riftSel = { kind: 'portal' }; return; }
+      if (e.code === 'KeyG') {
+        U.invOpen = false;
+        U.invConfirm = null;
+        U.invMove = null;
+        U.forgeOpen = false;
+        U.worldMapOpen = false;
+        U.campTab = null;
+        U.campConfirm = null;
+        U.campMissingSlots = null;
+        U._listScroll = null;
+        U.itemMenu = null;
+        U.riftSel = { kind: 'portal' };
+        return;
+      }
       if (e.code === 'KeyU') { openCampTab('upgrade'); return; }
       if (e.code === 'KeyJ') { openCampTab('bounty'); return; }
     }
     if (e.code === 'KeyN') {
-      U.worldMapOpen = !U.worldMapOpen;
-      if (U.worldMapOpen) { U.invOpen = false; U.forgeOpen = false; }
+      toggleWorldMap();
       return;
     }
     if (e.code === 'KeyP') { G.paused = !G.paused; return; }
@@ -362,11 +532,16 @@ export function initInput(resizeFn) {
 
     if (G.phase !== 'play' || !G.hero || G.hero.dead) return;
 
-    if (e.code === 'Digit1') castSlotWithFeedback(0);
+    if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+      clearPendingInteract();
+    }
+
+    if (e.code === 'Digit1' || e.code === 'KeyC') castSlotWithFeedback(0);
     else if (e.code === 'KeyQ' || e.code === 'Digit2') castSlotWithFeedback(1);
     else if (e.code === 'KeyF' || e.code === 'Digit3') castSlotWithFeedback(2);
     else if (e.code === 'Space') {
       e.preventDefault();
+      clearPendingInteract();
       const mv = getMoveInput();
       const aim = getAimWorld();
       triggerHeroDodge(mv[0] || (aim.x - G.hero.x), mv[1] || (aim.z - G.hero.z));
@@ -377,6 +552,7 @@ export function initInput(resizeFn) {
     } else if (e.code === 'KeyG' && G.scene === 'raid') {
       useHotbarSlot(2);
     } else if (e.code === 'KeyE') {
+      clearPendingInteract();
       tryInteract();
     }
   });

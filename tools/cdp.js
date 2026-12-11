@@ -18,8 +18,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   if (mobile) { await metrics(vw, vh); await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }); await send('Emulation.setEmitTouchEventsForMouse', { enabled: false }); }
   const touch = (type, pts) => send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p[0], y: p[1], id: i })) });
   const tap = async (x, y, hold = 60) => { await touch('touchStart', [[x, y]]); await sleep(hold); await touch('touchEnd', []); };
-  await send('Page.navigate', { url: process.env.PAGE || 'file://' + ROOT + '/index.html#' + hash });
+  // 默认加载开发包（npm run build:dev 的产物 dist/index.html）；发布包没有 __cw，调试参数也不生效
+  await send('Page.navigate', { url: process.env.PAGE || 'file://' + ROOT + '/dist/index.html#' + hash });
   await sleep(600);
+  const hasDebug = await send('Runtime.evaluate', { expression: 'typeof window.__cw !== "undefined"', returnByValue: true });
+  if (!hasDebug.result.result.value) console.log('[hint] 页面里没有 __cw：加载的是发布包。先运行 npm run build:dev，或用 PAGE 指向开发包，再用 eval 和调试参数。');
   for (const op of args) {
     const k = op.slice(0, op.indexOf(':')), v = op.slice(op.indexOf(':') + 1);
     if (k === 'wait') await sleep(+v);

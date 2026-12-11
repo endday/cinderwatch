@@ -72,11 +72,16 @@ const PAGE = `(() => {
   const ev = async (expression) => { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception.description); return r.result.result.value; };
   await send('Runtime.enable'); await send('Page.enable'); await send('Runtime.addBinding', { name: '__emit' });
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url: 'file://' + ROOT + '/index.html#seed=' + seed + '&manual=1&noscale=1' });
+  // 默认加载开发包（npm run build:dev 的产物 dist/index.html）；录屏靠 __cw 逐帧推进，发布包里没有
+  await send('Page.navigate', { url: (process.env.PAGE || 'file://' + ROOT + '/dist/index.html') + '#seed=' + seed + '&manual=1&noscale=1' });
   await sleep(1500);
+  const quit = async () => { ws.close(); chrome.kill(); await sleep(200); try { fs.rmSync(prof, { recursive: true, force: true }); } catch (e) { } process.exit(0); };
+  if (!(await ev('typeof window.__cw !== "undefined"'))) {
+    console.error('页面里没有 __cw：加载的是发布包。先运行 npm run build:dev，或用 PAGE 指向开发包。');
+    return quit();
+  }
   if (process.env.PRE) await ev(process.env.PRE + '; 1');
   console.log('canvas', await ev(PAGE));
-  const quit = async () => { ws.close(); chrome.kill(); await sleep(200); try { fs.rmSync(prof, { recursive: true, force: true }); } catch (e) { } process.exit(0); };
   if (mode === 'scan') {
     const total = Math.round(+arg * 60);
     for (let f = 0; f < total; f += 600) { const l = await ev('__rec.advance(' + Math.min(600, total - f) + ', false)'); if (l) console.log(l); }

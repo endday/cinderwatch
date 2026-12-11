@@ -187,12 +187,17 @@ export const ITEM_BASES = {
   ],
 };
 
-// 第 1 期核心消耗品
+// 第 1 期核心消耗品 + 元素武器涂油
 export const CONSUMABLES = {
-  potion: { id: 'potion', name: '治疗药水', stack: 5,  price: 15, value: 15, channel: 1.2, healRatio: 0.45, grid: [1, 1], desc: '读条 1.2 秒，回复 45% 生命', source: 'srd', srcRef: 'antitoxin-vial' },
-  torch:  { id: 'torch',  name: '火把',     stack: 5,  price: 10, value: 10, duration: 90, grid: [1, 2], desc: '燃烧 90 秒，深区可见 13.5 米并消除黑暗惩罚', source: 'srd', srcRef: 'torch' },
-  arrow:  { id: 'arrow',  name: '箭矢',     stack: 40, price: 20, value: 1,  grid: [1, 2], desc: '需装备【猎人短弓 / 弓弩】发射（营地铁砧可锻造短弓），每箭消耗 1 支', source: 'srd', srcRef: 'arrow' },
+  potion:    { id: 'potion',    name: '治疗药水', stack: 5,  price: 15, value: 15, channel: 1.2, healRatio: 0.45, grid: [1, 1], desc: '读条 1.2 秒，回复 45% 生命', source: 'srd', srcRef: 'antitoxin-vial' },
+  torch:     { id: 'torch',     name: '火把',     stack: 5,  price: 10, value: 10, duration: 90, grid: [1, 2], desc: '燃烧 90 秒，深区可见 13.5 米并消除黑暗惩罚', source: 'srd', srcRef: 'torch' },
+  arrow:     { id: 'arrow',     name: '箭矢',     stack: 40, price: 20, value: 1,  grid: [1, 2], desc: '需装备【猎人短弓 / 弓弩】发射（营地铁砧可锻造短弓），每箭消耗 1 支', source: 'srd', srcRef: 'arrow' },
+  oil_fire:  { id: 'oil_fire',  name: '烈焰涂油', stack: 3,  price: 55, value: 25, duration: 60, elem: 'fire',  bonusRatio: 0.25, grid: [1, 1], desc: '60秒武器附魔：攻击附加 +25% 火焰伤害', source: 'original' },
+  oil_shock: { id: 'oil_shock', name: '雷鸣涂油', stack: 3,  price: 55, value: 25, duration: 60, elem: 'shock', bonusRatio: 0.25, grid: [1, 1], desc: '60秒武器附魔：攻击附加 +25% 雷电伤害', source: 'original' },
+  oil_frost: { id: 'oil_frost', name: '凛冬涂油', stack: 3,  price: 55, value: 25, duration: 60, elem: 'frost', bonusRatio: 0.25, grid: [1, 1], desc: '60秒武器附魔：攻击附加 +25% 寒冰伤害并冰缓', source: 'original' },
 };
+
+export const OIL_IDS = ['oil_fire', 'oil_shock', 'oil_frost'];
 
 // 66 条按部位与武器流派过滤的词缀池（前后缀分池且同 group 互斥）
 // 规则：移速只在靴子出（随机 <=10%）；攻速只在戒指（近战迅捷 <=15%）和远程（轻弦 <=15%）出

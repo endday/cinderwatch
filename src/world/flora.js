@@ -392,8 +392,9 @@ export function buildChunkProps(B, chunk, rng) {
 
   // 固定地图的自然掩体结构（密林、乱石堆、巨岩）：在结构内部密植，做出不能进入且挡视线的“建筑墙”
   if (B.covers && B.covers.length) {
+    const cx0 = chunk.xMin, cx1 = chunk.xMax, cz0 = chunk.zMin, cz1 = chunk.zMax;
     for (const cv of B.covers) {
-      if (cv.x + cv.r < xMin || cv.x - cv.r > xMax || cv.z + cv.r < zMin || cv.z - cv.r > zMax) continue;
+      if (cv.x + cv.r < cx0 || cv.x - cv.r > cx1 || cv.z + cv.r < cz0 || cv.z - cv.r > cz1) continue;
       if (cv.kind === 'forest') {
         const step = 2.1;
         for (let ox = -cv.r; ox <= cv.r; ox += step) {
@@ -401,7 +402,7 @@ export function buildChunkProps(B, chunk, rng) {
             if (ox * ox + oz * oz > (cv.r - 0.6) * (cv.r - 0.6)) continue;
             const tx = cv.x + ox + rng.range(-0.55, 0.55);
             const tz = cv.z + oz + rng.range(-0.55, 0.55);
-            if (tx < xMin || tx > xMax || tz < zMin || tz > zMax) continue;
+            if (tx < cx0 || tx >= cx1 || tz < cz0 || tz >= cz1) continue;
             if (B.isBlockedByWall && B.isBlockedByWall(tx, tz, 1.0)) continue;
             const h = rng.range(3.8, 6.2);
             const T = new Soup();
@@ -416,7 +417,7 @@ export function buildChunkProps(B, chunk, rng) {
           const a = (k / nR) * TAU + rng.range(-0.3, 0.3);
           const dist = k === 0 ? 0 : rng.range(0.3, cv.r * 0.78);
           const rx = cv.x + Math.cos(a) * dist, rz = cv.z + Math.sin(a) * dist;
-          if (rx < xMin || rx > xMax || rz < zMin || rz > zMax) continue;
+          if (rx < cx0 || rx >= cx1 || rz < cz0 || rz >= cz1) continue;
           const rr0 = rng.range(1.3, 2.5);
           const T = new Soup();
           T.rock(rr0, 0, rr0 * 0.55, 0, mixC(COL.stoneD, COL.stone, rng()), { sc: [1.1, 1.35, 1.1] });
@@ -424,7 +425,7 @@ export function buildChunkProps(B, chunk, rng) {
           placed.push([rx, rz, rr0]);
         }
       } else if (cv.kind === 'boulder') {
-        if (cv.x >= xMin && cv.x <= xMax && cv.z >= zMin && cv.z <= zMax) {
+        if (cv.x >= cx0 && cv.x < cx1 && cv.z >= cz0 && cv.z < cz1) {
           const T = new Soup();
           T.rock(cv.r * 0.92, 0, cv.r * 0.62, 0, mixC(COL.stoneD, COL.stone, 0.45), { sc: [1.05, 1.45, 1.0] });
           ctx.put(T, cv.x, cv.z, { ry: rng() * TAU, ao: [0, cv.r * 0.75, 0.75] });

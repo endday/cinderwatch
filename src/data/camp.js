@@ -164,3 +164,19 @@ export const insuranceCost = (it, lvl = 1) => {
   const base = Math.max(25, Math.round(((it && it.power) || 0) * 0.12));
   return Math.max(20, Math.round(base * insuranceDiscOf(lvl)));
 };
+
+// 封印祭坛撤离奖励与营地商人配置（所有售价均高于最大卖价 sellMult=1.38 倍，杜绝倒卖刷金）
+export const SEAL_SHARD_REWARD = 3;
+export const SEAL_BONUS_GOLD = 120;
+export const SEAL_BONUS_XP = 60;
+export const SHOP_REROLL_COST = 45;
+
+export const SHOP_SUPPLIES = [
+  { id: 'potion', kind: 'consumable', cid: 'potion', qty: 1, name: '治疗药水 ×1', price: 35, desc: '读条 1.2s 回复 45% 生命' },
+  { id: 'torch', kind: 'consumable', cid: 'torch', qty: 2, name: '火把 ×2', price: 36, desc: '深区照明 90s，消除摸黑惩罚' },
+  { id: 'arrow', kind: 'consumable', cid: 'arrow', qty: 20, name: '箭矢 ×20', price: 32, desc: '短弓 / 重弩弹药补给' },
+  { id: 'oil_fire', kind: 'consumable', cid: 'oil_fire', qty: 1, name: '烈焰涂油 ×1', price: 55, desc: '60s 附加 +25% 火伤（克木乃伊/怨灵/巨像）' },
+  { id: 'oil_shock', kind: 'consumable', cid: 'oil_shock', qty: 1, name: '雷鸣涂油 ×1', price: 55, desc: '60s 附加 +25% 雷伤（克亡灵骑士）' },
+  { id: 'oil_frost', kind: 'consumable', cid: 'oil_frost', qty: 1, name: '凛冬涂油 ×1', price: 55, desc: '60s 附加 +25% 冰伤+冰缓（克石魔/熔岩巨神）' },
+  { id: 'riftKey', kind: 'junk', junkId: RIFT_KEY.id, qty: 1, name: '裂隙钥匙 ×1', price: 380, desc: '开启钥匙裂隙静默近道撤离（不刷拦截波）' },
+];

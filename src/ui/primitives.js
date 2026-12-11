@@ -15,10 +15,11 @@ export function hitContains(h, gx, gy, touchPad) {
   return gx >= h.x - rp && gx <= h.x + h.w + rp && gy >= h.y - rp && gy <= h.y + h.h + rp;
 }
 
-export function findHitAt(gx, gy, isTouch) {
+export function findHitAt(gx, gy, isTouch, btn) {
   let bestCombat = null, bestCombatDist = 1e9;
   for (let i = U._hits.length - 1; i >= 0; i--) {
     const h = U._hits[i];
+    if (btn !== undefined && btn !== 0 && h.opts && h.opts.leftOnly) continue;
     if (h.opts && h.opts.combatCircle) {
       const pad = isTouch ? (h.opts.pad !== undefined ? h.opts.pad : 8) : 2;
       const d = Math.hypot(gx - h.opts.cx, gy - h.opts.cy);

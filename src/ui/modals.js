@@ -1,49 +1,75 @@
-import { clamp } from '../core/util.js';
+import { clamp, TAU, HPI } from '../core/util.js';
 import { BUS } from '../core/bus.js';
 import { SKILL_KEY_LABELS, calcSalvageGold, calcGambleCost, calcEnhanceCost } from '../core/formulas.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SKILLS, SKILL_IDS } from '../data/skills.js';
-import { RARITY, SLOT_NAME, EQUIP_SLOTS, DATA_SOURCES } from '../data/items.js';
+import { RARITY, SLOT_NAME, EQUIP_SLOTS, DATA_SOURCES, OIL_IDS } from '../data/items.js';
 import { G, CAMP } from '../gameplay/state.js';
 import { addFloater } from '../gameplay/combat-text.js';
 import { selectOrConfirmSkillCard, selectOrConfirmReplaceSlot, cancelReplaceSkill } from '../gameplay/skill-tree.js';
 import {
   gambleItem, craftBasicWeapon, BASIC_WEAPON_COST, enhanceEquipped, itemDisplayName, itemSummary,
-  itemStatRows, safeStore, safeTake, salvageValue, salvageItem, BAG_COLS, BAG_ROWS, BAG_CAP,
+  itemStatRows, safeStore, safeTake, salvageValue, salvageItem, dropBagItem, BAG_COLS, BAG_ROWS, BAG_CAP,
   isGearSlot, isLowSalvageable, itemBaseSize, itemGridSize, itemCellCount, itemValuePerCell,
   bagUsedCells, syncBagGrid, previewBagMove, sortBagGrid, swapWeaponSlot, equipSecondaryWeapon,
 } from '../gameplay/inventory.js';
-import { useHealthPotion, useTorch } from '../gameplay/skills.js';
+import { useHealthPotion, useTorch, useWeaponOil } from '../gameplay/skills.js';
 import { returnToCamp } from '../gameplay/camp.js';
 import { safeCapOf } from '../data/camp.js';
 import {
-  U, safeInsets, validateInvState, selectInvBag, selectInvEquip, confirmOrArmInvAction, openItemMenu, isTouchHud,
-  itemIconName, itemCellLabel, bagCellAtScreen, commitInvMoveAt, rotateActiveInvItem,
+  U, INV_LONG_PRESS_T, safeInsets, hasOpenModal, isCompact, validateInvState, selectInvBag, selectInvEquip,
+  confirmOrArmInvAction, openItemMenu, isTouchHud, itemIconName, itemCellLabel, bagCellAtScreen, rotateActiveInvItem,
+  toggleCtrlMode,
 } from './context.js';
 import {
   addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame,
   drawRectSocket, drawFittedLines, drawWrappedText,
 } from './primitives.js';
 import { drawItemActionRow } from './item-menu.js';
+import { drawTopRightSettings } from './minimap.js';
+import { openSettings } from './settings.js';
 
 export function drawPauseModal(ctx) {
-  if (!G.paused || U.invOpen || U.forgeOpen || U.worldMapOpen || (G.hero && G.hero.skillChoice) || G.phase !== 'play') return;
+  if (!G.paused || hasOpenModal() || G.phase !== 'play') return;
   ctx.fillStyle = 'rgba(4, 3, 7, 0.52)';
   ctx.fillRect(0, 0, U.W, U.H);
+  addHit(0, 0, U.W, U.H, () => { G.paused = false; });
+  const touch = isTouchHud();
   const sf = safeInsets();
   const safeH = U.H - sf[1] - sf[3] - 16;
   const pw = Math.min(340, U.W - sf[0] - sf[2] - 24);
-  const ph = Math.min(180, safeH);
+  const ph = Math.min(touch ? 180 : 224, safeH);
   const px = sf[0] + (U.W - sf[0] - sf[2] - pw) * 0.5;
   const py = sf[1] + (U.H - sf[1] - sf[3] - ph) * 0.5;
   drawGothicPanel(ctx, px, py, pw, ph, { border: '#c7933e', glow: true, cornerSize: 9 });
-  textC(ctx, '✦ 游戏已暂停 ✦', px + pw * 0.5, py + ph * 0.28, 18, '#f5d284', 'center', '700');
-  textC(ctx, '可在右上角随时切换静音、暂停或横屏旋转', px + pw * 0.5, py + ph * 0.49, 11.5, '#bfb093', 'center');
-  const bw = 156, bh = 36, bx = px + pw * 0.5 - bw * 0.5, by = py + ph - 50;
-  const hov = isHover(bx, by, bw, bh);
-  drawGothicPanel(ctx, bx, by, bw, bh, { border: hov ? '#ffe082' : '#9c7131' });
-  textC(ctx, '继续战斗 [P]', bx + bw * 0.5, by + bh * 0.5, 13.5, '#ffe394', 'center', '700');
-  addHit(bx, by, bw, bh, () => { G.paused = false; });
+  addHit(px, py, pw, ph, () => {});
+  textC(ctx, '✦ 游戏已暂停 ✦', px + pw * 0.5, py + (touch ? ph * 0.28 : 34), 18, '#f5d284', 'center', '700');
+  textC(ctx, '可在右上角随时切换静音、暂停、操作模式或打开设置', px + pw * 0.5, py + (touch ? ph * 0.49 : 66), 11.5, '#bfb093', 'center');
+  if (!touch) {
+    const isRmbMove = U.ctrlMode === 'rmb_move';
+    const mw = pw - 40, mh = 30, mx0 = px + 20, my0 = py + 94;
+    const mhov = isHover(mx0, my0, mw, mh);
+    drawGothicPanel(ctx, mx0, my0, mw, mh, { border: mhov ? '#ffe082' : (isRmbMove ? '#c99b44' : '#4fa694'), noRivets: true });
+    textC(ctx, isRmbMove ? '操作模式：右键移动 · 点此切换 WASD' : '操作模式：WASD 动作 · 点此切换右键移动', px + pw * 0.5, my0 + mh * 0.5, 11.5, isRmbMove ? '#ffe394' : '#8ff2dc', 'center', '700');
+    addHit(mx0, my0, mw, mh, () => toggleCtrlMode());
+  }
+  // 底部两个按钮：设置（暂停和设置是两个入口，不合并）和继续
+  const bg = 10, bh = 36, by = py + ph - 50;
+  const bw = Math.floor((pw - 40 - bg) * 0.5);
+  const bxS = px + 20, bxR = bxS + bw + bg;
+  const hovS = isHover(bxS, by, bw, bh);
+  drawGothicPanel(ctx, bxS, by, bw, bh, { border: hovS ? '#ffe082' : '#9c7131' });
+  textC(ctx, '设置', bxS + bw * 0.5, by + bh * 0.5, 13.5, '#ffe394', 'center', '700');
+  addHit(bxS, by, bw, bh, () => openSettings());
+  const hov = isHover(bxR, by, bw, bh);
+  drawGothicPanel(ctx, bxR, by, bw, bh, { border: hov ? '#ffe082' : '#9c7131' });
+  textC(ctx, touch ? '继续战斗' : '继续战斗 [P]', bxR + bw * 0.5, by + bh * 0.5, 13.5, '#ffe394', 'center', '700');
+  addHit(bxR, by, bw, bh, () => { G.paused = false; });
+  const compact = isCompact();
+  const ms = compact ? 92 : 144;
+  const mx = U.W - ms - 14 - sf[2];
+  const my = 12 + sf[1];
+  drawTopRightSettings(ctx, mx - 4, my - 4, compact);
 }
 
 export function drawSkillAltarModal(ctx) {
@@ -53,6 +79,7 @@ export function drawSkillAltarModal(ctx) {
 
   ctx.fillStyle = 'rgba(4, 3, 7, 0.76)';
   ctx.fillRect(0, 0, U.W, U.H);
+  addHit(0, 0, U.W, U.H, () => {});
 
   const sf = safeInsets(), padL = sf[0], padT = sf[1], padR = sf[2], padB = sf[3];
   const safeH = U.H - padT - padB - 16;
@@ -180,6 +207,9 @@ export function drawSkillAltarModal(ctx) {
 export function drawForgeModal(ctx) {
   if (!U.forgeOpen || !G.hero) return;
   const h = G.hero;
+  ctx.fillStyle = 'rgba(4, 3, 7, 0.72)';
+  ctx.fillRect(0, 0, U.W, U.H);
+  addHit(0, 0, U.W, U.H, () => { U.forgeOpen = false; });
   const sf = safeInsets(), padL = sf[0], padT = sf[1], padR = sf[2], padB = sf[3];
   const safeH = U.H - padT - padB - 16;
   const pw = Math.min(620, U.W - padL - padR - 24);
@@ -189,12 +219,13 @@ export function drawForgeModal(ctx) {
   const py = padT + (U.H - padT - padB - ph) * 0.5;
 
   drawGothicPanel(ctx, px, py, pw, ph, { border: '#d48735', glow: true, cornerSize: 10 });
+  addHit(px, py, pw, ph, () => {});
   textC(ctx, '✦ 灰烬铁砧 · 神秘铸造 ✦', px + pw * 0.5, py + (tight ? 19 : 24), tight ? 15 : 17, '#ffbe66', 'center', '700');
 
   const cxBtn = px + pw - 32, cyBtn = py + 8;
   drawSocketFrame(ctx, cxBtn, cyBtn, 24, { active: isHover(cxBtn, cyBtn, 24, 24) });
   pxText(ctx, 'X', cxBtn + 12, cyBtn + 6, 1.15, '#e8c488', 'center');
-  addHit(cxBtn, cyBtn, 24, 24, () => { U.forgeOpen = false; });
+  addHit(cxBtn, cyBtn, 24, 24, () => { U.forgeOpen = false; }, null, { close: true, pad: 7 });
 
   const lw = Math.floor(pw * 0.42) - 16, lx = px + 14, ly = py + (tight ? 38 : 50), lh = ph - (tight ? 48 : 64);
   drawGothicPanel(ctx, lx, ly, lw, lh, { border: '#755229', noRivets: true });
@@ -228,22 +259,23 @@ export function drawForgeModal(ctx) {
     }
   });
 
-  // 基础武器直锻（营地限定，方便随时换装短弓/巨剑/法杖）
+  // 基础武器直锻（营地限定，方便随时换装短弓/巨剑/战锤/法杖）
   const inCampForge = G.scene === 'camp';
   const canCraft = inCampForge && G.gold >= BASIC_WEAPON_COST;
   textC(ctx, '基础武器锻造 (' + BASIC_WEAPON_COST + ' 金)', lx + lw * 0.5, ly + (tight ? 122 : 170), 10.5, '#d6b782', 'center', '700');
   const crafts = [
     { id: 'shortbow', label: '短弓' },
     { id: 'greatsword', label: '巨剑' },
+    { id: 'club', label: '战锤' },
     { id: 'emberstaff', label: '法杖' },
   ];
-  const cwGap = 6;
-  const cwW = Math.floor((lw - 24 - cwGap * 2) / 3);
+  const cwGap = 4;
+  const cwW = Math.floor((lw - 20 - cwGap * (crafts.length - 1)) / crafts.length);
   const cwH = tight ? 26 : 28;
   const cwY = ly + (tight ? 134 : 184);
   for (let i = 0; i < crafts.length; i++) {
     const c = crafts[i];
-    const cx = lx + 12 + i * (cwW + cwGap);
+    const cx = lx + 10 + i * (cwW + cwGap);
     const chov = isHover(cx, cwY, cwW, cwH);
     drawGothicPanel(ctx, cx, cwY, cwW, cwH, {
       border: canCraft ? (chov ? '#ffe082' : '#9c7238') : '#4a3d2e',
@@ -270,7 +302,7 @@ export function drawForgeModal(ctx) {
   } else if (tight) {
     textC(ctx, '短弓出发自带 40 支箭', lx + lw * 0.5, ly + 174, 10, '#8fb89e', 'center');
   }
-  pxText(ctx, 'GOLD: ' + G.gold, lx + lw * 0.5, ly + lh - (tight ? 16 : 18), 1.1, '#f2c85b', 'center');
+  textC(ctx, '金币 ' + G.gold, lx + lw * 0.5, ly + lh - (tight ? 16 : 18), 10, '#f2c85b', 'center', '700');
 
   const rx = lx + lw + 12, rw = pw - lw - 40;
   drawGothicPanel(ctx, rx, ly, rw, lh, { border: '#755229', noRivets: true });
@@ -321,6 +353,13 @@ export function drawInventoryModal(ctx) {
 
   ctx.fillStyle = 'rgba(4, 3, 7, 0.72)';
   ctx.fillRect(0, 0, U.W, U.H);
+  addHit(0, 0, U.W, U.H, () => {
+    if (U.invMove && U.invMove.dragging) return;
+    U.invOpen = false;
+    U.invConfirm = null;
+    U.invMove = null;
+    U.itemMenu = null;
+  });
 
   const sf = safeInsets(), padL = sf[0], padT = sf[1], padR = sf[2], padB = sf[3];
   const safeH = U.H - padT - padB - 16;
@@ -331,6 +370,7 @@ export function drawInventoryModal(ctx) {
   const py = padT + (U.H - padT - padB - ph) * 0.5;
 
   drawGothicPanel(ctx, px, py, pw, ph, { border: '#a37736', glow: true, cornerSize: 10 });
+  addHit(px, py, pw, ph, () => {});
 
   const hdrH = tight ? 28 : 32;
   const hdrY = py + 8;
@@ -388,7 +428,7 @@ export function drawInventoryModal(ctx) {
 
   drawSocketFrame(ctx, cxBtn, cyBtn, 24, { active: isHover(cxBtn, cyBtn, 24, 24) });
   pxText(ctx, 'X', cxBtn + 12, cyBtn + 6, 1.15, '#e8c488', 'center');
-  addHit(cxBtn, cyBtn, 24, 24, () => { U.invOpen = false; U.invConfirm = null; U.invMove = null; });
+  addHit(cxBtn, cyBtn, 24, 24, () => { U.invOpen = false; U.invConfirm = null; U.invMove = null; }, null, { close: true, pad: 7 });
 
   const ly = py + hdrH + (tight ? 14 : 18);
   const lh = ph - (ly - py) - (tight ? 10 : 12);
@@ -586,44 +626,27 @@ export function drawInventoryModal(ctx) {
 
   syncBagGrid(h.bag);
   const usedCells = bagUsedCells(h.bag);
+  const mvActive = !!(U.invMove && U.invMove.dragging);
   drawGothicPanel(ctx, x2, ly, cw2, lh, { border: '#5c4627', noRivets: true });
-  const capCol = usedCells >= BAG_CAP ? '#ff8a7a' : (usedCells >= BAG_CAP * 0.8 ? '#ffd260' : '#e8c67a');
-  textC(ctx, '行囊 ' + usedCells + '/' + BAG_CAP + '格', x2 + 9, ly + 14, tight ? 10.5 : 11.5, capCol, 'left', '700');
+  const capCol = mvActive ? '#8ff2b4' : (usedCells >= BAG_CAP ? '#ff8a7a' : (usedCells >= BAG_CAP * 0.8 ? '#ffd260' : '#e8c67a'));
+  textC(ctx, mvActive ? '拖动放置 · 松手放下' : ('行囊 ' + usedCells + '/' + BAG_CAP + '格'), x2 + 9, ly + 14, tight ? 10.5 : 11.5, capCol, 'left', '700');
 
-  // 工具栏：旋转 [R] / 移动放置 / 一键整理
+  // 工具栏：旋转 / 一键整理（物品长按或鼠标拖拽直接移动）
   const selBagIdxForTool = (U.invSel && U.invSel.kind === 'bag' && h.bag[U.invSel.idx]) ? U.invSel.idx : -1;
-  const mvActive = !!(U.invMove && (U.invMove.dragging || U.invMove.tapMode));
   const activeToolItem = U.invMove ? h.bag.find(x => x && x.uid === U.invMove.uid) : (selBagIdxForTool >= 0 ? h.bag[selBagIdxForTool] : null);
   const [tbw, tbh] = activeToolItem ? itemBaseSize(activeToolItem) : [1, 1];
   const canRot = !!(activeToolItem && tbw !== tbh);
   const tbH = 19, tbY = ly + 5;
-  const sortW = tight ? 38 : 44, moveW = tight ? 42 : 48, rotW = tight ? 40 : 48;
+  const sortW = tight ? 42 : 46, rotW = tight ? 42 : 50;
   const sortX = x2 + cw2 - 8 - sortW;
-  const moveX = sortX - 4 - moveW;
-  const rotX = moveX - 4 - rotW;
-  const tapOn = !!(U.invMove && U.invMove.tapMode);
+  const rotX = sortX - 6 - rotW;
 
   drawGothicPanel(ctx, rotX, tbY, rotW, tbH, {
     border: canRot ? (isHover(rotX, tbY, rotW, tbH) ? '#ffe082' : '#8c6b32') : '#3b3024',
     noRivets: true,
   });
-  textC(ctx, tight ? '旋转' : '旋转R', rotX + rotW * 0.5, tbY + tbH * 0.5, 9.5, canRot ? '#f2d085' : '#665a4a', 'center', '700');
-  addHit(rotX, tbY, rotW, tbH, () => { rotateActiveInvItem(); });
-
-  drawGothicPanel(ctx, moveX, tbY, moveW, tbH, {
-    border: tapOn ? '#6ef293' : (selBagIdxForTool >= 0 && isHover(moveX, tbY, moveW, tbH) ? '#ffe082' : (selBagIdxForTool >= 0 ? '#8c6b32' : '#3b3024')),
-    topBg: tapOn ? 'rgba(20, 52, 32, 0.96)' : undefined,
-    noRivets: true,
-  });
-  textC(ctx, tapOn ? '放置中' : '移动', moveX + moveW * 0.5, tbY + tbH * 0.5, 9.5, tapOn ? '#8ff2b4' : (selBagIdxForTool >= 0 ? '#f2d085' : '#665a4a'), 'center', '700');
-  addHit(moveX, tbY, moveW, tbH, () => {
-    if (tapOn) { U.invMove = null; return; }
-    if (selBagIdxForTool >= 0 && h.bag[selBagIdxForTool]) {
-      const target = h.bag[selBagIdxForTool];
-      U.invMove = { uid: target.uid, idx: selBagIdxForTool, rot: !!target.rot, dragging: false, tapMode: true, startX: U.mx, startY: U.my };
-      BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.45 });
-    }
-  });
+  textC(ctx, (tight || isTouchHud()) ? '旋转' : '旋转R', rotX + rotW * 0.5, tbY + tbH * 0.5, 9.5, canRot ? '#f2d085' : '#665a4a', 'center', '700');
+  addHit(rotX, tbY, rotW, tbH, () => { rotateActiveInvItem(); }, null, { pad: 4 });
 
   drawGothicPanel(ctx, sortX, tbY, sortW, tbH, {
     border: h.bag.length > 0 ? (isHover(sortX, tbY, sortW, tbH) ? '#ffe082' : '#8c6b32') : '#3b3024',
@@ -637,7 +660,7 @@ export function drawInventoryModal(ctx) {
     sortBagGrid(h.bag);
     validateInvState(h);
     BUS.emit('sfx', { name: 'buildDone', x: h.x, z: h.z, gain: 0.55, p: 0.7 });
-  });
+  }, null, { pad: 4 });
 
   const gap = 3;
   const sbh = tight ? 26 : 30;
@@ -650,14 +673,11 @@ export function drawInventoryModal(ctx) {
   const gy = ly + 28;
   U._bagGrid = { gx, gy, cell, gap, cols: BAG_COLS, rows: BAG_ROWS };
 
-  // 先画 6×4 底格；处于移动放置模式时，空位也可点击放置
+  // 先画 6×4 底格
   for (let r = 0; r < BAG_ROWS; r++) {
     for (let c = 0; c < BAG_COLS; c++) {
       const sx = gx + c * (cell + gap), sy = gy + r * (cell + gap);
       drawSocketFrame(ctx, sx, sy, cell, { border: '#2e2419' });
-      if (tapOn) {
-        addHit(sx, sy, cell, cell, () => { commitInvMoveAt(sx + cell * 0.5, sy + cell * 0.5); });
-      }
     }
   }
 
@@ -712,31 +732,68 @@ export function drawInventoryModal(ctx) {
     if (gw * gh > 1) {
       pxText(ctx, gw + 'x' + gh, sx + 4, sy + sh - 10, 0.75, '#9c8c72', 'left');
     }
+    if (U.invMove && !U.invMove.dragging && U.invMove.uid === it.uid && (U.invMove.holdT || 0) > 0.05) {
+      const frac = clamp((U.invMove.holdT - 0.05) / Math.max(0.05, INV_LONG_PRESS_T - 0.05), 0, 1);
+      ctx.fillStyle = '#ffe278';
+      ctx.fillRect(sx + 2, sy + sh - 5, (sw - 4) * frac, 3);
+    }
     ctx.restore();
 
-    addHit(sx, sy, sw, sh, (btn) => {
-      if (tapOn) {
-        commitInvMoveAt(U.mx || (sx + sw * 0.5), U.my || (sy + sh * 0.5));
-        return;
-      }
+    addHit(sx, sy, sw, sh, (btn, hitX, hitY, touchId) => {
+      if (U.invMove && U.invMove.dragging) return;
       selectInvBag(i);
       if (btn === 2) {
         U.invMove = null;
         openItemMenu({ where: 'bag', idx: i, uid: it.uid });
-      } else if (!isTouchHud()) {
-        U.invMove = { uid: it.uid, idx: i, rot: !!it.rot, dragging: false, tapMode: false, startX: U.mx, startY: U.my };
+      } else {
+        const px0 = hitX !== undefined ? hitX : U.mx;
+        const py0 = hitY !== undefined ? hitY : U.my;
+        U.invMove = {
+          uid: it.uid,
+          idx: i,
+          rot: !!it.rot,
+          dragging: false,
+          holdT: 0,
+          touchId: touchId !== undefined ? touchId : null,
+          startX: px0,
+          startY: py0,
+          curX: px0,
+          curY: py0,
+        };
       }
     }, { item: it, eqSlot: isGearSlot(it.slot) ? it.slot : null, bagIdx: i }, { gridItem: it.uid });
   }
 
-  // 拖拽 / 移动预览半透明框（绿=可放，黄=可互换，红=放不下）
+  // 长按蓄力圆弧（触控与桌面长按通用反馈）
+  if (U.invMove && !U.invMove.dragging && (U.invMove.holdT || 0) > 0.05) {
+    const holdFrac = clamp((U.invMove.holdT - 0.05) / Math.max(0.05, INV_LONG_PRESS_T - 0.05), 0, 1);
+    const hx = U.invMove.curX !== undefined ? U.invMove.curX : U.mx;
+    const hy = U.invMove.curY !== undefined ? U.invMove.curY : U.my;
+    const hr = Math.max(12, Math.min(20, cell * 0.45));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(10, 8, 12, 0.72)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, TAU);
+    ctx.stroke();
+    ctx.strokeStyle = '#ffe278';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, -HPI, -HPI + holdFrac * TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 拖拽预览半透明框（绿=可放，黄=可互换，红=放不下）
   if (mvActive && U.invMove) {
     const mvIdx = h.bag.findIndex(x => x && x.uid === U.invMove.uid);
     const mvIt = mvIdx >= 0 ? h.bag[mvIdx] : null;
     if (mvIt) {
+      const dragX = U.invMove.curX !== undefined ? U.invMove.curX : U.mx;
+      const dragY = U.invMove.curY !== undefined ? U.invMove.curY : U.my;
       const [bw, bh] = itemBaseSize(mvIt);
       const mw = U.invMove.rot ? bh : bw, mh = U.invMove.rot ? bw : bh;
-      const pos = bagCellAtScreen(U.mx, U.my, mw, mh);
+      const pos = bagCellAtScreen(dragX, dragY, mw, mh);
       if (pos) {
         const res = previewBagMove(h.bag, mvIdx, pos.tx, pos.ty, U.invMove.rot);
         const px0 = gx + pos.tx * (cell + gap), py0 = gy + pos.ty * (cell + gap);
@@ -752,26 +809,26 @@ export function drawInventoryModal(ctx) {
         ctx.strokeRect(px0 + 1, py0 + 1, pw0 - 2, ph0 - 2);
         ctx.restore();
       }
-      if (U.invMove.dragging) {
-        const fw = mw * cell + (mw - 1) * gap, fh = mh * cell + (mh - 1) * gap;
-        const fx = U.mx - fw * 0.5, fy = U.my - fh * 0.5;
-        const rc = RARITY[mvIt.rarity] ? RARITY[mvIt.rarity].color : '#ffe278';
-        ctx.save();
-        ctx.globalAlpha = 0.78;
-        drawRectSocket(ctx, fx, fy, fw, fh, { active: true, border: rc });
-        drawPxIcon(ctx, itemIconName(mvIt), fx + fw * 0.5, fy + fh * 0.38, Math.min(fw, fh) >= 44 ? 2 : 1);
-        drawFittedLines(ctx, itemCellLabel(mvIt, mw), fx + fw * 0.5, fy + fh * 0.72, fw - 6, 2, 8.5, rc, '700', 10);
-        ctx.restore();
-      }
+      const fw = mw * cell + (mw - 1) * gap, fh = mh * cell + (mh - 1) * gap;
+      const fx = dragX - fw * 0.5, fy = dragY - fh * 0.5;
+      const rc = RARITY[mvIt.rarity] ? RARITY[mvIt.rarity].color : '#ffe278';
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      drawRectSocket(ctx, fx, fy, fw, fh, { active: true, border: rc });
+      drawPxIcon(ctx, itemIconName(mvIt), fx + fw * 0.5, fy + fh * 0.38, Math.min(fw, fh) >= 44 ? 2 : 1);
+      drawFittedLines(ctx, itemCellLabel(mvIt, mw), fx + fw * 0.5, fy + fh * 0.72, fw - 6, 2, 8.5, rc, '700', 10);
+      ctx.restore();
     }
   }
 
   // 保险箱：阵亡时只有这里面的东西能带回营地
+  const sbw = cw2 - 16, sbx = x2 + 8, sby = ly + lh - sbh - 7;
   const safeCell = Math.min(cell, tight ? 32 : 44);
   if (inRaid && h.safe && h.safe.length) {
     const cap = h.safe.length;
     const safeY = gy + BAG_ROWS * cell + (BAG_ROWS - 1) * gap + 4;
     textC(ctx, '保险箱 · 阵亡也能带回', x2 + 10, safeY + 6, 9, '#8ff2c0', 'left', '700');
+    textC(ctx, isTouchHud() ? '长按物品拖动' : '拖动整理 · R旋转', x2 + cw2 - 10, safeY + 6, 8.5, '#877863', 'right');
     const sgx = x2 + Math.floor((cw2 - (cap * safeCell + (cap - 1) * 4)) * 0.5);
     for (let i = 0; i < cap; i++) {
       const sx = sgx + i * (safeCell + 4), sy = safeY + 14;
@@ -780,7 +837,7 @@ export function drawInventoryModal(ctx) {
       drawSocketFrame(ctx, sx, sy, safeCell, { active: isSel, border: '#3f8f70' });
       if (!it) continue;
       const rc = RARITY[it.rarity] ? RARITY[it.rarity].color : '#ddd';
-      const [sbw, sbh] = itemBaseSize(it);
+      const [sbw2, sbh2] = itemBaseSize(it);
       ctx.fillStyle = '#5cf0a0';
       ctx.globalAlpha = isSel ? 0.22 : 0.10;
       ctx.fillRect(sx + 2, sy + 2, safeCell - 4, safeCell - 4);
@@ -789,8 +846,8 @@ export function drawInventoryModal(ctx) {
       drawFittedLines(ctx, itemCellLabel(it, 1), sx + safeCell * 0.5, sy + safeCell * 0.74, safeCell - 4, 2, safeCell >= 40 ? 8.5 : 7.5, rc, '700', 9);
       if (it.slot === 'consumable') {
         pxText(ctx, 'x' + (it.qty || 1), sx + safeCell - 2, sy + 2, 0.8, '#9ef2b8', 'right');
-      } else if (sbw * sbh > 1) {
-        pxText(ctx, sbw + 'x' + sbh, sx + 3, sy + 2, 0.75, '#9ec9b0', 'left');
+      } else if (sbw2 * sbh2 > 1) {
+        pxText(ctx, sbw2 + 'x' + sbh2, sx + 3, sy + 2, 0.75, '#9ec9b0', 'left');
       }
       addHit(sx, sy, safeCell, safeCell, (btn) => {
         U.invSel = { kind: 'safe', idx: i, uid: it.uid };
@@ -800,17 +857,15 @@ export function drawInventoryModal(ctx) {
         if (btn === 2) openItemMenu({ where: 'safe', idx: i, uid: it.uid });
       }, { item: it }, { safe: i });
     }
+  } else {
+    textC(ctx, isTouchHud() ? '长按物品拖动' : '拖动整理 · R旋转', x2 + cw2 * 0.5, sby - 8, 8.5, '#877863', 'center');
   }
 
-  let lowCnt = 0, lowGold = 0;
+  let lowCnt = 0;
   for (const x of h.bag) {
-    if (isLowSalvageable(x)) {
-      lowCnt++;
-      lowGold += calcSalvageGold(x);
-    }
+    if (isLowSalvageable(x)) lowCnt++;
   }
-  const armLow = !!(U.invConfirm && U.invConfirm.action === 'salvageLow');
-  const sbw = cw2 - 16, sbx = x2 + 8, sby = ly + lh - sbh - 7;
+  const armLow = !!(U.invConfirm && (U.invConfirm.action === 'dropLow' || U.invConfirm.action === 'salvageLow'));
   const shov = isHover(sbx, sby, sbw, sbh);
   drawGothicPanel(ctx, sbx, sby, sbw, sbh, {
     border: armLow ? '#ff8b5c' : (shov ? '#f2be63' : '#7a5929'),
@@ -819,12 +874,12 @@ export function drawInventoryModal(ctx) {
   });
   textC(
     ctx,
-    armLow ? ('再次点击确认分解 ' + lowCnt + '件 (+' + lowGold + '金)') : ('一键分解白/蓝 (' + lowCnt + '件)'),
+    armLow ? ('再次点击丢弃 ' + lowCnt + ' 件到地面') : ('一键丢弃白/蓝 (' + lowCnt + '件)'),
     sbx + sbw * 0.5, sby + sbh * 0.5, tight ? 10.5 : 11.5,
     armLow ? '#ffd9c2' : (lowCnt > 0 ? '#f0ce82' : '#786b59'),
     'center', '700'
   );
-  addHit(sbx, sby, sbw, sbh, () => confirmOrArmInvAction('salvageLow'));
+  addHit(sbx, sby, sbw, sbh, () => confirmOrArmInvAction('dropLow'));
 
   drawGothicPanel(ctx, x3, ly, cw3, lh, { border: '#6e522b', noRivets: true });
   let selItem = null, selBagIdx = -1, selEqSlot = null, selSafeIdx = -1;
@@ -858,7 +913,7 @@ export function drawInventoryModal(ctx) {
   const pDiff = compareTo ? ((selItem.power || 0) - (compareTo.power || 0)) : 0;
   const pTxt = selGear
     ? ('战力 ' + (selItem.power || 0) + (compareTo && pDiff !== 0 ? (pDiff > 0 ? ' (▲+' + pDiff + ')' : ' (▼' + pDiff + ')') : ''))
-    : ('价值 ' + salvageValue(selItem) + ' 金');
+    : ('带回估值 ' + salvageValue(selItem) + ' 金');
   textC(ctx, pTxt, x3 + cw3 - 12, ly + 35, 10.5, pDiff > 0 ? '#72f096' : (pDiff < 0 ? '#ff7474' : '#e8cb84'), 'right', '700');
 
   let cyStat = ly + 52;
@@ -883,12 +938,15 @@ export function drawInventoryModal(ctx) {
   ctx.stroke();
 
   const rows = itemStatRows(selItem, selBagIdx >= 0 ? compareTo : null);
-  // 底部要留出按钮的高度：保险箱一件按钮；背包里的东西局内多一行存保险箱；材料只有卖出；
+  const armEq = selBagIdx >= 0 && !!(U.invConfirm && U.invConfirm.action === 'equip' && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
+  const armDrop = selBagIdx >= 0 && !!(U.invConfirm && (U.invConfirm.action === 'drop' || U.invConfirm.action === 'salvage') && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
+  // 底部要留出按钮的高度：保险箱一件按钮；背包里的东西局内多一行存保险箱；材料只有丢弃；
   // 穿在身上的装备局内是一行按钮，桌面上方还有一句右键提示
   const hasSpecialText = !!(selItem.legendaryDesc || selItem.setId);
-  const footReserve = selSafeIdx >= 0 ? 44
+  const footReserve = (selSafeIdx >= 0 ? 44
     : (selBagIdx >= 0 ? (inRaid ? (tight ? 90 : 104) : (tight ? 58 : 68))
-      : (inRaid ? (isTouchHud() ? 44 : 60) : 34));
+      : (inRaid ? (isTouchHud() ? 44 : 60) : 34)))
+    + ((inRaid && (armEq || armDrop)) ? 16 : 0);
   const rowStep = tight ? 16 : 18;
   const maxStatY = ly + lh - footReserve - (hasSpecialText ? (tight ? 36 : 44) : 6);
 
@@ -920,8 +978,6 @@ export function drawInventoryModal(ctx) {
   const bY = ly + lh - bH - 8;
   if (selBagIdx >= 0) {
     const salvVal = salvageValue(selItem);
-    const armEq = !!(U.invConfirm && U.invConfirm.action === 'equip' && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
-    const armSal = !!(U.invConfirm && U.invConfirm.action === 'salvage' && U.invConfirm.bagIdx === selBagIdx && U.invConfirm.uid === selItem.uid);
 
     // 局内：背包里的东西可以放进保险箱
     if (inRaid) {
@@ -937,15 +993,22 @@ export function drawInventoryModal(ctx) {
       });
       const safeLbl = noSafe ? '任务核心不可入保险箱' : (safeFull ? '保险箱已满' : '存入保险箱 · 阵亡也能带回');
       textC(ctx, safeLbl, x3 + 10 + sBW * 0.5, sBY + bH * 0.5, tight ? 10.5 : 11.5, canSafe ? '#c8ffe4' : '#7a6c5e', 'center', '700');
-      addHit(x3 + 10, sBY, sBW, bH, () => { safeStore(selBagIdx); }, null, { action: 'safe' });
+      addHit(x3 + 10, sBY, sBW, bH, () => {
+        if (safeStore(selBagIdx)) {
+          U.invSel = { kind: 'safe', idx: h.safe.indexOf(selItem), uid: selItem.uid };
+          U.invConfirm = null;
+          U.invMove = null;
+        }
+      }, null, { action: 'safe' });
     }
-    if (armEq || armSal) {
+    if (armEq || armDrop) {
+      const confirmY = (inRaid ? (bY - bH - 6) : bY) - 12;
       const hintMsg = armEq
         ? (compareTo ? ('将换下: ' + itemDisplayName(compareTo)) : '再次点击确认穿戴此装备')
-        : ('不可撤销 · 将获得 +' + salvVal + ' 金币');
-      textC(ctx, hintMsg, x3 + 12, bY - 12, 10, armEq ? '#ffd480' : '#ff9988', 'left', '600');
-      textC(ctx, '取消', x3 + cw3 - 12, bY - 12, 10, '#a89c86', 'right');
-      addHit(x3 + cw3 - 42, bY - 22, 36, 18, () => { U.invConfirm = null; });
+        : (inRaid ? '将丢弃在脚下 · 可重新拾取' : ('不可撤销 · 将获得 +' + salvVal + ' 金币'));
+      textC(ctx, hintMsg, x3 + 12, confirmY, 10, armEq ? '#ffd480' : '#ff9988', 'left', '600');
+      textC(ctx, '取消', x3 + cw3 - 12, confirmY, 10, '#a89c86', 'right');
+      addHit(x3 + cw3 - 44, confirmY - 9, 38, 18, () => { U.invConfirm = null; }, null, { cancelConfirm: true, pad: 4 });
     }
 
     if (selItem.slot === 'quest' || selItem.questItem) {
@@ -957,10 +1020,11 @@ export function drawInventoryModal(ctx) {
         topBg: 'rgba(34, 18, 18, 0.94)',
         noRivets: true,
       });
-      textC(ctx, '卖出 +' + salvVal + ' 金', x3 + 10 + jBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#e6a695', 'center', '700');
-      addHit(x3 + 10, bY, jBW, bH, () => salvageItem(selBagIdx), null, { action: 'salvage' });
+      textC(ctx, inRaid ? '丢弃到地面' : ('卖出 +' + salvVal + ' 金'), x3 + 10 + jBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#e6a695', 'center', '700');
+      addHit(x3 + 10, bY, jBW, bH, () => (inRaid ? dropBagItem(selBagIdx) : salvageItem(selBagIdx)), null, { action: inRaid ? 'drop' : 'salvage' });
     } else if (selItem.slot === 'consumable') {
-      if (selItem.cid === 'potion' || selItem.cid === 'torch') {
+      const canUse = selItem.cid === 'potion' || selItem.cid === 'torch' || OIL_IDS.includes(selItem.cid);
+      if (canUse) {
         const uBW = Math.floor((cw3 - 26) * 0.5), sBW2 = cw3 - 26 - uBW - 6;
         const uBX = x3 + 10, sBX2 = uBX + uBW + 6;
         drawGothicPanel(ctx, uBX, bY, uBW, bH, {
@@ -970,7 +1034,7 @@ export function drawInventoryModal(ctx) {
         });
         textC(ctx, '使用', uBX + uBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#c8ffe4', 'center', '700');
         addHit(uBX, bY, uBW, bH, () => {
-          const ok = selItem.cid === 'potion' ? useHealthPotion() : useTorch();
+          const ok = selItem.cid === 'potion' ? useHealthPotion() : (selItem.cid === 'torch' ? useTorch() : useWeaponOil(selItem.cid));
           if (ok) { U.invOpen = false; U.invMove = null; }
         });
         drawGothicPanel(ctx, sBX2, bY, sBW2, bH, {
@@ -978,8 +1042,8 @@ export function drawInventoryModal(ctx) {
           topBg: 'rgba(34, 18, 18, 0.94)',
           noRivets: true,
         });
-        textC(ctx, '卖出 +' + salvVal, sBX2 + sBW2 * 0.5, bY + bH * 0.5, tight ? 10.5 : 11, '#e6a695', 'center', '700');
-        addHit(sBX2, bY, sBW2, bH, () => salvageItem(selBagIdx), null, { action: 'salvage' });
+        textC(ctx, inRaid ? '丢弃' : ('卖出 +' + salvVal), sBX2 + sBW2 * 0.5, bY + bH * 0.5, tight ? 10.5 : 11, '#e6a695', 'center', '700');
+        addHit(sBX2, bY, sBW2, bH, () => (inRaid ? dropBagItem(selBagIdx) : salvageItem(selBagIdx)), null, { action: inRaid ? 'drop' : 'salvage' });
       } else {
         const jBW = cw3 - 26, jHov = isHover(x3 + 10, bY, jBW, bH);
         drawGothicPanel(ctx, x3 + 10, bY, jBW, bH, {
@@ -987,10 +1051,10 @@ export function drawInventoryModal(ctx) {
           topBg: 'rgba(34, 18, 18, 0.94)',
           noRivets: true,
         });
-        textC(ctx, '卖出 +' + salvVal + ' 金', x3 + 10 + jBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#e6a695', 'center', '700');
-        addHit(x3 + 10, bY, jBW, bH, () => salvageItem(selBagIdx), null, { action: 'salvage' });
+        textC(ctx, inRaid ? '丢弃到地面' : ('卖出 +' + salvVal + ' 金'), x3 + 10 + jBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#e6a695', 'center', '700');
+        addHit(x3 + 10, bY, jBW, bH, () => (inRaid ? dropBagItem(selBagIdx) : salvageItem(selBagIdx)), null, { action: inRaid ? 'drop' : 'salvage' });
       }
-    } else if (selItem.slot === 'weapon' && !armEq && !armSal) {
+    } else if (selItem.slot === 'weapon' && !armEq && !armDrop) {
       const btnTotal = cw3 - 26;
       const eqBW = Math.floor(btnTotal * 0.36);
       const secBW = Math.floor(btnTotal * 0.32);
@@ -1014,8 +1078,8 @@ export function drawInventoryModal(ctx) {
         border: isHover(salBX, bY, salBW, bH) ? '#c96249' : '#63382c',
         topBg: 'rgba(34, 18, 18, 0.94)', noRivets: true,
       });
-      textC(ctx, '+' + salvVal, salBX + salBW * 0.5, bY + bH * 0.5, tight ? 10 : 11, '#e6a695', 'center', '700');
-      addHit(salBX, bY, salBW, bH, () => confirmOrArmInvAction('salvage', selBagIdx));
+      textC(ctx, inRaid ? '丢弃' : ('+' + salvVal), salBX + salBW * 0.5, bY + bH * 0.5, tight ? 10 : 11, '#e6a695', 'center', '700');
+      addHit(salBX, bY, salBW, bH, () => confirmOrArmInvAction(inRaid ? 'drop' : 'salvage', selBagIdx));
     } else {
     const eqBW = Math.floor((cw3 - 26) * 0.56);
     const salBW = cw3 - 26 - eqBW - 6;
@@ -1037,17 +1101,17 @@ export function drawInventoryModal(ctx) {
     addHit(eqBX, bY, eqBW, bH, () => confirmOrArmInvAction('equip', selBagIdx));
 
     drawGothicPanel(ctx, salBX, bY, salBW, bH, {
-      border: armSal ? '#ff6b6b' : (salHov ? '#c96249' : '#63382c'),
-      topBg: armSal ? 'rgba(128, 28, 26, 0.96)' : 'rgba(34, 18, 18, 0.94)',
-      glow: armSal,
+      border: armDrop ? '#ff6b6b' : (salHov ? '#c96249' : '#63382c'),
+      topBg: armDrop ? 'rgba(128, 28, 26, 0.96)' : 'rgba(34, 18, 18, 0.94)',
+      glow: armDrop,
       noRivets: true,
     });
     textC(
       ctx,
-      armSal ? '确认分解?' : ('分解 +' + salvVal),
-      salBX + salBW * 0.5, bY + bH * 0.5, tight ? 10.5 : 11, armSal ? '#ffd2cf' : '#e6a695', 'center', '700'
+      armDrop ? (inRaid ? '确认丢弃?' : '确认分解?') : (inRaid ? '丢弃' : ('分解 +' + salvVal)),
+      salBX + salBW * 0.5, bY + bH * 0.5, tight ? 10.5 : 11, armDrop ? '#ffd2cf' : '#e6a695', 'center', '700'
     );
-    addHit(salBX, bY, salBW, bH, () => confirmOrArmInvAction('salvage', selBagIdx));
+    addHit(salBX, bY, salBW, bH, () => confirmOrArmInvAction(inRaid ? 'drop' : 'salvage', selBagIdx));
     }
   } else if (selSafeIdx >= 0) {
     // 保险箱里的东西：取回背包
@@ -1058,7 +1122,13 @@ export function drawInventoryModal(ctx) {
       noRivets: true,
     });
     textC(ctx, '取回背包', x3 + 10 + tBW * 0.5, bY + bH * 0.5, tight ? 11 : 12, '#c8ffe4', 'center', '700');
-    addHit(x3 + 10, bY, tBW, bH, () => { safeTake(selSafeIdx); }, null, { action: 'take' });
+    addHit(x3 + 10, bY, tBW, bH, () => {
+      if (safeTake(selSafeIdx)) {
+        U.invSel = { kind: 'bag', idx: h.bag.indexOf(selItem), uid: selItem.uid };
+        U.invConfirm = null;
+        U.invMove = null;
+      }
+    }, null, { action: 'take' });
   } else {
     // 穿在身上的装备：局内能卸下或放进保险箱，和右键装备槽是同一组操作
     if (inRaid) {
@@ -1074,6 +1144,7 @@ export function drawDefeatModal(ctx) {
   if (G.phase !== 'defeat') return;
   ctx.fillStyle = 'rgba(14, 4, 6, 0.65)';
   ctx.fillRect(0, 0, U.W, U.H);
+  addHit(0, 0, U.W, U.H, () => {});
   const sf = safeInsets();
   const safeH = U.H - sf[1] - sf[3] - 16;
   const pw = Math.min(360, U.W - sf[0] - sf[2] - 24), ph = Math.min(200, safeH);
@@ -1085,6 +1156,6 @@ export function drawDefeatModal(ctx) {
   const bw = 180, bh = 40, bx = px + pw * 0.5 - bw * 0.5, by = py + ph - 60;
   const hov = isHover(bx, by, bw, bh);
   drawGothicPanel(ctx, bx, by, bw, bh, { border: hov ? '#ffd670' : '#a8692c' });
-  textC(ctx, '重燃篝火再战 [R]', bx + bw * 0.5, by + bh * 0.5, 14, '#ffe194', 'center', '700');
+  textC(ctx, isTouchHud() ? '重燃篝火再战' : '重燃篝火再战 [R]', bx + bw * 0.5, by + bh * 0.5, 14, '#ffe194', 'center', '700');
   addHit(bx, by, bw, bh, () => returnToCamp());
 }

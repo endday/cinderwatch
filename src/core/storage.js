@@ -6,7 +6,10 @@ export const STORAGE_KEYS = {
   muted: 'cinderwatch.arpg.muted',
   autoEquip: 'cinderwatch.arpg.autoEquip',
   autoAtk: 'cinderwatch.arpg.autoAtk',
+  ctrlMode: 'cinderwatch.arpg.ctrlMode',
   camp: 'cinderwatch.arpg.camp',
+  quality: 'cinderwatch.arpg.quality',
+  vol: 'cinderwatch.arpg.vol',
 };
 
 function getBackend(storage) {
@@ -58,6 +61,26 @@ export const STORAGE = {
       const store = getBackend(storage);
       if (!store) return false;
       store.setItem(key, val ? '1' : '0');
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  getString(key, fallback = '', storage = null) {
+    try {
+      const store = getBackend(storage);
+      if (!store) return fallback;
+      const raw = store.getItem(key);
+      return raw === null || raw === undefined || raw === '' ? fallback : String(raw);
+    } catch {
+      return fallback;
+    }
+  },
+  setString(key, val, storage = null) {
+    try {
+      const store = getBackend(storage);
+      if (!store) return false;
+      store.setItem(key, String(val ?? ''));
       return true;
     } catch {
       return false;

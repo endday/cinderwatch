@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import * as THREE from '../src/core/three.js';
 
+import { PI } from '../src/core/util.js';
 import { BUS } from '../src/core/bus.js';
+import { STORAGE, STORAGE_KEYS } from '../src/core/storage.js';
 import { calcXpNext } from '../src/core/formulas.js';
 import {
   WEAPON_TYPES, ITEM_BASES, CONSUMABLES, GEAR_SLOTS, EQUIP_SLOTS,
@@ -10,12 +13,13 @@ import {
 } from '../src/data/items.js';
 import { OPEN_DATA_META, OPEN_DATA_LICENSES } from '../src/data/license.js';
 import { SKILLS, SKILL_IDS, LEARNABLE_SKILL_IDS, skillMaxCharges } from '../src/data/skills.js';
-import { RAID_MAPS } from '../src/data/maps.js';
+import { RAID_MAPS, RAID_MAP_ORDER, TURBULENCE_META, isMapUnlocked } from '../src/data/maps.js';
 const MAP_ASHEN_EDGE = RAID_MAPS.ashen_edge;
 import { QUESTS } from '../src/data/quests.js';
 import {
   CONTAINERS, POI_CONTAINERS, BOSS_CORE, RIFT_KEY, JUNK,
   PIONEER_PERKS, lootTimeMulOf, insuranceCost, stashCapOf, sellMultOf, extractTimeOf,
+  SHOP_SUPPLIES, SHOP_REROLL_COST, SEAL_SHARD_REWARD, SEAL_BONUS_GOLD, SEAL_BONUS_XP,
 } from '../src/data/camp.js';
 
 import { genRaidLayout } from '../src/world/layout.js';
@@ -35,11 +39,11 @@ import {
   itemStatRows, salvageValue, craftBasicWeapon, BASIC_WEAPON_COST,
   BAG_COLS, BAG_ROWS, BAG_CAP, itemBaseSize, itemGridSize, itemValuePerCell,
   bagUsedCells, placeItemInBag, moveBagItem, rotateBagItem, sortBagGrid,
-  swapWeaponSlot, equipSecondaryWeapon,
+  swapWeaponSlot, equipSecondaryWeapon, salvageItem, salvageLowRarity, dropBagItem, dropLowRarity,
 } from '../src/gameplay/inventory.js';
 import {
   spendStamina, triggerHeroAttack, castSkillSlot, triggerHeroDodge,
-  useHealthPotion, useTorch, useHotbarSlot, triggerShove, heroSkillMaxCharges,
+  useHealthPotion, useTorch, useHotbarSlot, triggerShove, heroSkillMaxCharges, useWeaponOil,
 } from '../src/gameplay/skills.js';
 import { computeHeroVisionR, isHeroInDeepDark, resetFog, updateFog, fogLiveAt } from '../src/gameplay/fog.js';
 import { hitArpgMonster, hitHero, performHeroMeleeHit } from '../src/gameplay/combat.js';
@@ -47,21 +51,43 @@ import { updateAndDrawProjectiles } from '../src/gameplay/monsters.js';
 import { initMonsterAI, updateMonsterAI, handleNoiseEvent, alertNearbyAllies, onMonsterShotFromAfar } from '../src/gameplay/ai.js';
 import {
   scatterContainers, beginOpenContainer, openContainer, beginLootCorpse, lootCorpse,
-  nearestChestGuard, pickRandomConsumable,
+  nearestChestGuard, pickRandomConsumable, tryChannelSweetSpot,
+  nearestContainer, nearestCorpse, hasLootLeft, takeContainerItem, takeAllContainerItems, putBagItemToContainer,
 } from '../src/gameplay/containers.js';
-import { updateRaid, beginExtract, EXTRACT_TIME, RAID_LIMIT, STORM_WARN_TIME } from '../src/gameplay/raid.js';
+import { spawnLoot } from '../src/gameplay/loot.js';
+import {
+  updateRaid, beginExtract, EXTRACT_TIME, RAID_LIMIT, STORM_WARN_TIME,
+  SEAL_HOLD_TIME, SEAL_HOLD_RANGE, spawnAmbushWave, spawnRiftAnomaly,
+} from '../src/gameplay/raid.js';
 import { currentQuest, checkCampQuest } from '../src/gameplay/quests.js';
 import {
-  newCampState, ensureStarterKit, learnSkill, equipSkillToSlot, settleRaid,
+  newCampState, ensureStarterKit, ensureBounties, learnSkill, equipSkillToSlot, settleRaid,
   awardPioneerXp, loadCamp, CAMP_SAVE_VERSION, departRaid, sellAllJunkInStash,
-  restoreLastLoadout, syncHeroFromCamp,
+  restoreLastLoadout, syncHeroFromCamp, sellFromStash, buySupply, buyShopGear, rerollShop,
+  ensureShopStock, insureAllEquipped, selectRaidMap, onFloorReady,
 } from '../src/gameplay/camp.js';
+import { AU } from '../src/audio/synth.js';
+import { CAM, pulseCamera } from '../src/render/camera.js';
+import { R } from '../src/render/post.js';
 import { FX, clearFX } from '../src/render/fx.js';
 import { clearFloaters } from '../src/gameplay/combat-text.js';
-import { U, INTERACT_RANGE, findNearbyInteract, tryInteract } from '../src/ui/context.js';
+import {
+  U, INTERACT_RANGE, INV_LONG_PRESS_T, INV_TOUCH_CANCEL_PX, findNearbyInteract, tryInteract,
+  hasOpenModal, closeAllModals, openLootModal, closeLootModal,
+  updateInvLongPress, commitInvMoveAt, rotateActiveInvItem, validateInvState,
+  pushSoundCue, setCtrlMode, toggleCtrlMode, tickPendingInteract, clearPendingInteract, proj,
+} from '../src/ui/context.js';
+import { findHitAt, addHit } from '../src/ui/primitives.js';
+import { drawTopLeft, drawTopCenterObjective, drawConsole } from '../src/ui/hud-desktop.js';
 import { drawMobileConsole } from '../src/ui/hud-mobile.js';
-import { drawInventoryModal, drawForgeModal } from '../src/ui/modals.js';
-import { drawCampPanel } from '../src/ui/camp.js';
+import { drawInventoryModal, drawForgeModal, drawPauseModal, drawSkillAltarModal, drawDefeatModal } from '../src/ui/modals.js';
+import { drawLootModal } from '../src/ui/loot-modal.js';
+import { drawCampPanel, drawRiftMenu, drawExtractBar, drawRaidResult } from '../src/ui/camp.js';
+import { drawMinimap, drawWorldMapModal, drawTopRightSettings } from '../src/ui/minimap.js';
+import { drawWorldOverlays, drawHoverTooltip } from '../src/ui/world-overlay.js';
+import { initInput, handlePrimaryWorldDown, handleSecondaryWorldDown } from '../src/ui/input.js';
+import { UI } from '../src/ui/index.js';
+import { PX } from '../src/ui/pixelfont.js';
 
 function makeTestHero(x = 0, z = 0) {
   const h = createHero(x, 0, z);
@@ -181,12 +207,43 @@ test('V1.3 fog & darkness: 视线遮挡迷雾、深区摸黑 6m、火把 13.5m�
     h.z = MAP_ASHEN_EDGE.arenaCenter[1];
     assert.equal(computeHeroVisionR(h, B), 14.5);
 
-    // 射线遮挡迷雾：巨石后方应当不可见
+    // 射线遮挡迷雾：巨石后方应当不可见，但巨石迎光面与自身主体应被照亮
     h.x = 0; h.z = 0;
     resetFog(0, 0, 14.5, B);
     updateFog(0, 0, 14.5, false, B);
     assert.ok(fogLiveAt(0, 4) > 0.5, '无遮挡方向可见');
     assert.equal(fogLiveAt(8, 0), 0, '巨石后方不可见');
+    assert.ok(fogLiveAt(2.8, 0) > 0.7, '巨石迎光面应当被火光照亮');
+    assert.ok(fogLiveAt(4, 0) > 0.7, '巨石自身主体应当被照亮而非黑块');
+    assert.equal(B.hasLineOfSight(0, 0, 8, 0), false, '巨石后方依然阻挡视线');
+
+    const savedOcc = B.occluders;
+    B.occluders = [{ x: 4, z: 0, r: 1.5 }, { x: 6, z: 0, r: 1.5 }, { x: 11, z: 0, r: 1.0 }];
+    assert.ok(Math.abs(B.raycastFogOccluder(0, 0, 1, 0, 14.5) - 7.5) < 1e-6, '相邻遮挡体应合并出口且不跨越后方空隙');
+    B.occluders = savedOcc;
+
+    // 深区边界石墙本体应被照亮，墙背侧盲区保持不可见
+    updateFog(-30, -40, 14.5, B);
+    assert.ok(fogLiveAt(-30, -46) > 0.7, '边界石墙本体应当被火光照亮');
+    assert.equal(fogLiveAt(-30, -50), 0, '边界石墙背侧盲区保持不可见');
+
+    // 位于区块边界（x=-16）上的巨岩也必须正常生成石块网格，不再留空地黑影
+    ensureChunksAround(B, -16, 22, 0);
+    const boundaryChunk = B.activeChunks.get('7,9');
+    assert.ok(boundaryChunk && boundaryChunk.mesh && boundaryChunk.mesh.geometry, '区块边界处的巨岩所在区块应完成构建');
+    const posArr = boundaryChunk.mesh.geometry.attributes.position.array;
+    const baseY = B.heightAt(-16, 22);
+    let hasBoulderVert = false;
+    for (let i = 0; i < posArr.length; i += 3) {
+      const wx = posArr[i] + boundaryChunk.cx;
+      const wy = posArr[i + 1];
+      const wz = posArr[i + 2] + boundaryChunk.cz;
+      if (Math.hypot(wx + 16, wz - 22) <= 1.5 && wy > baseY + 1.5) {
+        hasBoulderVert = true;
+        break;
+      }
+    }
+    assert.equal(hasBoulderVert, true, '区块边界 x=-16 处的巨岩必须实际生成岩石几何体');
   });
 });
 
@@ -1083,17 +1140,18 @@ test('V1.3 bow craft & arrow UX: 短弓锻造无刷金漏洞、箭矢说明清�
     const origRand = Math.random;
     try {
       let step = 0;
-      // 查找能出 shortbow 的确定性样本验证伴生箭矢
+      // 查找能出 shortbow 的确定性样本验证伴生箭矢（塔科夫模式下装入 c.items）
       for (let s = 0; s < 120 && !sawBowDrop; s++) {
         G.loot.length = 0;
         const c = { kind: 'relic', x: 0, y: 0, z: 0, zone: 'red', opened: false, _savedProg: 0 };
         openContainer(c);
-        const hasBow = G.loot.some(d => d.item && d.item.baseId === 'shortbow');
+        const list = c.items || [];
+        const hasBow = list.some(it => it && it.baseId === 'shortbow');
         if (hasBow) {
           sawBowDrop = true;
           assert.ok(
-            G.loot.some(d => d.item && d.item.slot === 'consumable' && d.item.cid === 'arrow'),
-            '容器开出短弓时应伴生掉落箭矢',
+            list.some(it => it && it.slot === 'consumable' && it.cid === 'arrow'),
+            '容器开出短弓时应伴生携带箭矢',
           );
         }
         step++;
@@ -1261,8 +1319,8 @@ test('V1.3 grid inventory: 物品占位规格、空间排布、旋转、拖拽�
         // 仅巨剑 1 件装备算入升级箭头与可白蓝分解计数（gem 的稀少+potion 魔法都不应导致 bogus ▲ 或误算入白/蓝分解）
         const upArrowsInGrid = tileTexts.filter(t => t.str === '▲');
         assert.equal(upArrowsInGrid.length, 1, '只有装备能出现升级箭头 ▲');
-        // bag 里没有任何白/蓝装，一键分解按钮应显示 0 件
-        assert.ok(textCalls.some(t => t.str.includes('一键分解白/蓝 (0件)')), '药水/技能书/晶石不应被误算进一键分解白/蓝计数');
+        // bag 里没有任何白/蓝装，一键丢弃按钮应显示 0 件
+        assert.ok(textCalls.some(t => t.str.includes('一键丢弃白/蓝 (0件)')), '药水/技能书/晶石不应被误算进一键丢弃白/蓝计数');
       }
 
       // 确认纯非装备物品在网格中完全不产生 ▲ / ▼ 标记
@@ -1611,5 +1669,1475 @@ test('V1.3 D10/A1+A2 camp quick-prep: sellAllJunkInStash, restoreLastLoadout & 1
     U.W = prevUi.W; U.H = prevUi.H; U._hits = prevUi.hits;
     U.invOpen = prevUi.invOpen; U.forgeOpen = prevUi.forgeOpen;
     U.campTab = prevUi.campTab; U.campSel = prevUi.campSel; U.campFilter = prevUi.campFilter;
+  }
+});
+
+test('V1.3 mobile rift menu, modal blocking, long-press drag & responsive UI', () => {
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevExtraG = { portal: G.portal, result: G.result, paused: G.paused };
+  const prevUi = {
+    W: U.W, H: U.H, mx: U.mx, my: U.my, inside: U.inside,
+    hits: U._hits.slice(), _isTouch: U._isTouch, lmbDown: U.lmbDown,
+    invOpen: U.invOpen, invTab: U.invTab, invSel: U.invSel, invMove: U.invMove, invConfirm: U.invConfirm,
+    forgeOpen: U.forgeOpen, worldMapOpen: U.worldMapOpen, campTab: U.campTab, campSel: U.campSel,
+    campConfirm: U.campConfirm, campMissingSlots: U.campMissingSlots, licenseScroll: U.licenseScroll,
+    riftSel: U.riftSel, itemMenu: U.itemMenu, _scrollArea: U._scrollArea, _listScroll: U._listScroll,
+    _bagGrid: U._bagGrid,
+  };
+
+  const makeMockCtx = () => {
+    const arcCalls = [];
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, fillRect() {}, strokeRect() {}, drawImage() {},
+      moveTo() {}, lineTo() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {},
+      arc(cx, cy, r, start, end) { arcCalls.push({ cx, cy, r, start, end }); },
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, arcCalls, textCalls };
+  };
+
+  globalThis.document = {
+    createElement() { const m = makeMockCtx(); return { width: 0, height: 0, getContext() { return m.ctx; } }; },
+    addEventListener() {},
+  };
+
+  try {
+    withCleanRaidState(() => {
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      G.paused = false;
+
+      // 1. 中道钥匙裂隙 & 出发门：右上角 X 关闭、底部按钮关闭、背景遮罩关闭与面板内部吸收防穿透
+      for (const mode of ['raid', 'camp']) {
+        U.W = 667; U.H = 375; U._isTouch = true;
+        G.scene = mode;
+        G.phase = 'play';
+        G.exits = [{ x: 0, y: 0, z: 36, kind: 'key', need: 'key', name: '中道钥匙裂隙', alive: true }];
+        G.portal = { x: 0, y: 0, z: 98.5 };
+        h.bag = [];
+        U.riftSel = mode === 'camp' ? { kind: 'portal' } : { kind: 'exit', idx: 0 };
+
+        const runRiftDraw = () => {
+          U._hits.length = 0;
+          let sentinelTapped = false;
+          addHit(0, 0, U.W, U.H, () => { sentinelTapped = true; }, { title: '底层按钮', body: '不应泄漏' });
+          const mock = makeMockCtx();
+          drawRiftMenu(mock.ctx);
+          return { mock, wasLeaked: () => sentinelTapped };
+        };
+
+        // 1a. 右上角 X 按钮（opts.close === true, pad >= 6）
+        let { mock, wasLeaked } = runRiftDraw();
+        const closeHit = U._hits.find(hit => hit.opts && hit.opts.close === true);
+        assert.ok(closeHit && closeHit.opts.pad >= 6, `${mode} 裂隙菜单右上角应有带触控扩展的关闭按钮`);
+        const hitX = findHitAt(closeHit.x + closeHit.w + 4, closeHit.y + 4, true);
+        assert.equal(hitX, closeHit);
+        hitX.fn(0);
+        assert.equal(U.riftSel, null, `${mode} 点击右上角 X 应关闭裂隙菜单`);
+        assert.equal(wasLeaked(), false);
+
+        // 1b. 底部可点击关闭按钮（取代旧的不可点纯文本）
+        U.riftSel = mode === 'camp' ? { kind: 'portal' } : { kind: 'exit', idx: 0 };
+        ({ mock, wasLeaked } = runRiftDraw());
+        const botLabel = mode === 'camp' ? '暂不出发' : '关闭 / 离开';
+        const botTxt = mock.textCalls.find(t => t.str === botLabel);
+        assert.ok(botTxt, `${mode} 裂隙菜单底部应渲染可点击关闭按钮文字 ${botLabel}`);
+        const botHit = findHitAt(botTxt.x, botTxt.y, true);
+        assert.ok(botHit);
+        botHit.fn(0);
+        assert.equal(U.riftSel, null, `${mode} 点击底部关闭按钮应关闭裂隙菜单`);
+        assert.equal(wasLeaked(), false);
+
+        // 1c. 面板内部空白区域吸收点击（不关闭也不穿透到底层）
+        U.riftSel = mode === 'camp' ? { kind: 'portal' } : { kind: 'exit', idx: 0 };
+        ({ wasLeaked } = runRiftDraw());
+        const interiorHit = findHitAt(U.W * 0.5, U.H * 0.5 - 105, true);
+        assert.ok(interiorHit);
+        interiorHit.fn(0);
+        assert.ok(U.riftSel !== null, `${mode} 点击面板内部空白不应关闭菜单`);
+        assert.equal(wasLeaked(), false);
+
+        // 1d. 点击半透明遮罩关闭，且不穿透到底层哨兵热区
+        const backdropHit = findHitAt(5, 5, true);
+        assert.ok(backdropHit);
+        backdropHit.fn(0);
+        assert.equal(U.riftSel, null, `${mode} 点击遮罩背景应关闭裂隙菜单`);
+        assert.equal(wasLeaked(), false, `${mode} 遮罩关闭不应穿透到底层 HUD`);
+      }
+
+      // 2. 其余模态窗遮罩防穿透 + 悬浮提示隔离 + 暂停右上角按钮
+      G.scene = 'camp';
+      G.phase = 'play';
+      const checkModalBackdrop = (setupFn, drawFn, expectedClosedCheck, dismissible = true) => {
+        setupFn();
+        U._hits.length = 0;
+        let sentinel = false;
+        addHit(0, 0, U.W, U.H, () => { sentinel = true; }, { title: '底层提示', body: '不应该出现' });
+        const mock = makeMockCtx();
+        drawFn(mock.ctx);
+        // 桌面悬停时不透出底层 tip
+        U.inside = true; U._isTouch = false; U.mx = 10; U.my = 10;
+        const tipMock = makeMockCtx();
+        drawHoverTooltip(tipMock.ctx);
+        assert.equal(tipMock.textCalls.some(t => t.str.includes('底层提示')), false, '模态窗打开时不应透出底层 HUD 提示');
+        const cornerHit = findHitAt(5, 5, true);
+        assert.ok(cornerHit, '模态窗应注册全屏遮罩命中区');
+        cornerHit.fn(0);
+        assert.equal(sentinel, false, '点击模态窗遮罩不得穿透到底层');
+        assert.equal(expectedClosedCheck(), dismissible);
+        closeAllModals();
+        G.paused = false;
+        h.skillChoice = null;
+        G.phase = 'play';
+        G.scene = 'raid';
+      };
+
+      U.W = 800; U.H = 480;
+      checkModalBackdrop(() => { G.scene = 'camp'; U.campTab = 'stash'; }, drawCampPanel, () => U.campTab === null, true);
+      checkModalBackdrop(() => { G.scene = 'camp'; U.forgeOpen = true; }, drawForgeModal, () => U.forgeOpen === false, true);
+      checkModalBackdrop(() => { G.scene = 'raid'; U.invOpen = true; }, drawInventoryModal, () => U.invOpen === false, true);
+      checkModalBackdrop(() => { G.scene = 'raid'; G.paused = true; }, drawPauseModal, () => G.paused === false, true);
+      checkModalBackdrop(
+        () => { h.skillChoice = { cards: [{ id: 'whirlwind', nextRank: 1 }, { id: 'leap', nextRank: 1 }, { id: 'fireball', nextRank: 1 }], selectedIdx: -1 }; },
+        drawSkillAltarModal,
+        () => h.skillChoice !== null,
+        true,
+      );
+      checkModalBackdrop(
+        () => { G.scene = 'result'; G.phase = 'over'; G.result = { kind: 'extract', floor: 1, time: 60, kills: 5, lvl: 1, raidValue: 100, gold: 20, xpGain: 30, kept: [], bounties: [] }; },
+        drawRaidResult,
+        () => G.scene === 'result',
+        true,
+      );
+      checkModalBackdrop(() => { G.phase = 'defeat'; }, drawDefeatModal, () => G.phase === 'defeat', true);
+
+      // 暂停态右上角按钮在无上层模态窗时保留，打开 campTab / riftSel 时暂停界面让位
+      G.paused = true; G.phase = 'play';
+      U._hits.length = 0;
+      drawPauseModal(makeMockCtx().ctx);
+      const topPauseHit = U._hits.find(hit => hit.tip && hit.tip.title && hit.tip.title.includes('继续'));
+      assert.ok(topPauseHit, '暂停窗打开时右上角继续按钮仍应可点击');
+      U.riftSel = { kind: 'portal' };
+      const hiddenPauseMock = makeMockCtx();
+      U._hits.length = 0;
+      drawPauseModal(hiddenPauseMock.ctx);
+      assert.equal(hiddenPauseMock.textCalls.length, 0, '裂隙菜单打开时暂停窗应自动隐藏让位');
+      U.riftSel = null; G.paused = false;
+
+      // 3. 背包移除「移动」按钮，改为长按拖动 + 桌面无 lmbDown 拖拽 + 滑动取消
+      G.scene = 'raid';
+      U.W = 667; U.H = 375; U._isTouch = true;
+      h.bag = [];
+      const blade = rollItem(0, 'rare', 'weapon', 'blade'); // 1x3
+      const gem = rollJunk('gem'); // 1x1
+      placeItemInBag(h.bag, blade, { gx: 0, gy: 0, rot: false, prepend: false });
+      placeItemInBag(h.bag, gem, { gx: 2, gy: 0, rot: false, prepend: false });
+      U.invOpen = true; U.invTab = 'gear'; U.invSel = null; U.invMove = null;
+      U.invConfirm = { action: 'drop', bagIdx: 0, uid: blade.uid };
+
+      U._hits.length = 0;
+      const invNoMoveMock = makeMockCtx();
+      drawInventoryModal(invNoMoveMock.ctx);
+      assert.equal(invNoMoveMock.textCalls.some(t => t.str === '移动' || t.str === '放置中'), false, '工具栏不应再存在移动/放置中按钮');
+
+      // 3a. 触屏长按：0.10s 未满仅画蓄力圆弧，满 0.28s 激活拖拽并清确认态
+      const bladeHit = U._hits.find(hit => hit.opts && hit.opts.gridItem === blade.uid);
+      assert.ok(bladeHit);
+      const touchX = bladeHit.x + bladeHit.w * 0.5, touchY = bladeHit.y + bladeHit.h * 0.5;
+      bladeHit.fn(0, touchX, touchY, 7);
+      assert.ok(U.invMove && U.invMove.touchId === 7 && U.invMove.dragging === false);
+
+      assert.equal(updateInvLongPress(0.10), false);
+      assert.equal(U.invMove.dragging, false);
+      const holdMock = makeMockCtx();
+      U._hits.length = 0;
+      drawInventoryModal(holdMock.ctx);
+      assert.ok(holdMock.arcCalls.some(a => Math.abs(a.cx - touchX) < 1 && Math.abs(a.cy - touchY) < 1 && a.end > a.start), '长按蓄力阶段应绘制进度圆弧');
+
+      assert.equal(updateInvLongPress(INV_LONG_PRESS_T), true);
+      assert.equal(U.invMove.dragging, true);
+      assert.equal(U.invConfirm, null, '长按激活拖拽应清除待确认态');
+
+      // 拖拽期间支持旋转，松手落入空位 + 1对1互换 + 原格静默取消 + 越界静默取消
+      assert.equal(rotateActiveInvItem(), true, '拖拽期间应支持旋转物品');
+      const { gx, gy, cell, gap } = U._bagGrid;
+      const step = cell + gap;
+      const targetEmptyX = gx + 3 * step + cell * 0.5;
+      const targetEmptyY = gy + 2 * step + cell * 0.5;
+      assert.equal(commitInvMoveAt(targetEmptyX, targetEmptyY), true, '拖拽落入空位应移动成功');
+      assert.equal(blade.rot, true);
+      assert.equal(U.invMove, null);
+
+      // 与 gem 1对1 互换
+      U._hits.length = 0;
+      drawInventoryModal(makeMockCtx().ctx);
+      const gemHit = U._hits.find(hit => hit.opts && hit.opts.gridItem === gem.uid);
+      gemHit.fn(0, gemHit.x + 4, gemHit.y + 4, 9);
+      updateInvLongPress(INV_LONG_PRESS_T + 0.05);
+      const bladeCenterX = gx + blade.gx * step + cell * 0.5;
+      const bladeCenterY = gy + blade.gy * step + cell * 0.5;
+      assert.equal(commitInvMoveAt(bladeCenterX, bladeCenterY), true, '拖拽到单一物品上应触发 1 对 1 互换');
+      assert.equal(U.invMove, null);
+
+      // 拖回原格静默取消
+      U.invMove = { uid: gem.uid, idx: h.bag.indexOf(gem), rot: !!gem.rot, dragging: true, holdT: 0.3, touchId: 9, startX: 0, startY: 0, curX: 0, curY: 0 };
+      assert.equal(commitInvMoveAt(gx + gem.gx * step + cell * 0.5, gy + gem.gy * step + cell * 0.5), false);
+      assert.equal(U.invMove, null);
+
+      // 拖出网格外静默取消（不弹错误提示）
+      clearFloaters();
+      U.invMove = { uid: gem.uid, idx: h.bag.indexOf(gem), rot: !!gem.rot, dragging: true, holdT: 0.3, touchId: 9, startX: 0, startY: 0, curX: 0, curY: 0 };
+      assert.equal(commitInvMoveAt(5, 5), false);
+      assert.equal(U.invMove, null);
+      assert.equal(G.floaters.length, 0);
+
+      // 3b. 通过 input.js 事件验证：长按前滑动超阈值取消、鼠标在 isTouchHud() 为真且 lmbDown=false 时可正常拖动
+      const winListeners = {};
+      globalThis.window = {
+        addEventListener(ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+      };
+      initInput();
+      const emitWin = (ev, payload) => { for (const fn of (winListeners[ev] || [])) fn(payload); };
+
+      U._hits.length = 0;
+      drawInventoryModal(makeMockCtx().ctx);
+      const curGemHit = U._hits.find(hit => hit.opts && hit.opts.gridItem === gem.uid);
+      const startGx = curGemHit.x + curGemHit.w * 0.5, startGy = curGemHit.y + curGemHit.h * 0.5;
+      emitWin('touchstart', {
+        changedTouches: [{ identifier: 21, clientX: startGx, clientY: startGy }],
+        preventDefault() {},
+      });
+      assert.ok(U.invMove && U.invMove.touchId === 21);
+      emitWin('touchmove', {
+        changedTouches: [{ identifier: 21, clientX: startGx + INV_TOUCH_CANCEL_PX + 6, clientY: startGy }],
+        preventDefault() {},
+      });
+      assert.equal(U.invMove, null, '长按生效前大幅滑动应取消挂起的长按拖拽');
+
+      // 鼠标拖拽（即使 _isTouch=true 且 lmbDown=false，也不被吞）
+      U._isTouch = true; U.lmbDown = false;
+      emitWin('mousedown', { button: 0, clientX: startGx, clientY: startGy });
+      assert.ok(U.invMove && U.invMove.touchId === null && U.lmbDown === false);
+      emitWin('mousemove', { buttons: 1, clientX: startGx + 18, clientY: startGy });
+      assert.equal(U.invMove.dragging, true, '鼠标移动超过阈值应激活拖拽（不依赖 U.lmbDown）');
+      const emptyDropX = gx + 5 * step + cell * 0.5, emptyDropY = gy + 3 * step + cell * 0.5;
+      emitWin('mousemove', { buttons: 1, clientX: emptyDropX, clientY: emptyDropY });
+      emitWin('mouseup', { button: 0, clientX: emptyDropX, clientY: emptyDropY });
+      assert.equal(U.invMove, null);
+      assert.equal(gem.gx, 5);
+      assert.equal(gem.gy, 3);
+
+      // 4. 局内背包二次确认条不与「存入保险箱」重叠，且 safeTake 后选中跟随、validateInvState 处理空位
+      U.invSel = { kind: 'bag', idx: h.bag.indexOf(blade), uid: blade.uid };
+      U.invConfirm = { action: 'drop', bagIdx: h.bag.indexOf(blade), uid: blade.uid };
+      U._hits.length = 0;
+      drawInventoryModal(makeMockCtx().ctx);
+      const cancelHit = U._hits.find(hit => hit.opts && hit.opts.cancelConfirm);
+      const safeBtnHit = U._hits.find(hit => hit.opts && hit.opts.action === 'safe');
+      assert.ok(cancelHit && safeBtnHit);
+      assert.ok(cancelHit.y + cancelHit.h <= safeBtnHit.y, '二次确认取消区必须严格位于存入保险箱按钮上方');
+
+      h.safe = [gem, null];
+      h.bag = [blade];
+      U.invSel = { kind: 'safe', idx: 0, uid: gem.uid };
+      U._hits.length = 0;
+      drawInventoryModal(makeMockCtx().ctx);
+      const takeHit = U._hits.find(hit => hit.opts && hit.opts.action === 'take');
+      assert.ok(takeHit);
+      takeHit.fn(0);
+      assert.equal(U.invSel.kind, 'bag', 'safeTake 后选中应切换到背包中的该物品');
+      assert.equal(U.invSel.uid, gem.uid);
+      U.invSel = { kind: 'safe', idx: 0, uid: gem.uid };
+      validateInvState(h);
+      assert.notEqual(U.invSel.kind, 'safe', '保险箱该槽为空时 validateInvState 应重置选中');
+
+      // 5. 窄屏营地升级 2 列按钮 >= 22px、悬赏进度不越界、仓库/许可填充 _scrollArea
+      G.scene = 'camp';
+      CAMP.gold = 5000;
+      ensureBounties();
+      for (const [w, ht] of [[568, 320], [667, 375]]) {
+        U.W = w; U.H = ht; U._isTouch = true;
+        U.campTab = 'upgrade'; U._hits.length = 0;
+        const upgMock = makeMockCtx();
+        drawCampPanel(upgMock.ctx);
+        const upgHits = U._hits.filter(hit => hit.h >= 20 && hit.x > 14 && hit.y > 40 && hit.w < 150);
+        assert.equal(upgHits.length, 8, `${w}x${ht} 应渲染 8 个升级按钮`);
+        assert.ok(upgHits.every(hit => hit.h >= 22), `${w}x${ht} 升级按钮高度必须 >= 22px`);
+
+        U.campTab = 'bounty'; U._hits.length = 0;
+        const bntMock = makeMockCtx();
+        drawCampPanel(bntMock.ctx);
+        const progTexts = bntMock.textCalls.filter(t => t.str.includes(' / '));
+        assert.ok(progTexts.length > 0 && progTexts.every(t => t.y < ht - 44), `${w}x${ht} 悬赏进度文字不应溢出到底部提示区`);
+
+        CAMP.stash = Array.from({ length: 20 }, () => rollJunk('ore'));
+        U.campTab = 'stash'; U._hits.length = 0; U._scrollArea = null;
+        drawCampPanel(makeMockCtx().ctx);
+        assert.ok(U._scrollArea && U._scrollArea.kind === 'stash' && U._scrollArea.max > 0, `${w}x${ht} 仓库溢出应设置 _scrollArea`);
+
+        U.campTab = 'license'; U._hits.length = 0; U._scrollArea = null;
+        drawCampPanel(makeMockCtx().ctx);
+        assert.ok(U._scrollArea && U._scrollArea.kind === 'license' && U._scrollArea.max > 0, `${w}x${ht} 许可页溢出应设置 _scrollArea`);
+      }
+
+      // 6. 移动端右球显示实时耐力（非写死 mana）且药水角标计入背包药水
+      G.scene = 'raid';
+      closeAllModals();
+      U.W = 667; U.H = 375; U._isTouch = true;
+      h.mana = 100; h.maxMana = 100;
+      h.stamina = 42; h.maxStamina = 100;
+      h.potions = 0;
+      h.bag = [rollConsumable('potion', 3)];
+      U._hits.length = 0;
+      const mobMock = makeMockCtx();
+      const pxSeen = [];
+      const origPxText = PX.text;
+      PX.text = (c, str, ...rest) => {
+        pxSeen.push(String(str));
+        return origPxText(c, str, ...rest);
+      };
+      try {
+        drawMobileConsole(mobMock.ctx);
+      } finally {
+        PX.text = origPxText;
+      }
+      assert.ok(pxSeen.includes('42/100'), '移动端右球应显示实时耐力 42/100');
+      assert.ok(pxSeen.includes('STAM'), '右球标签应为 STAM');
+      assert.equal(pxSeen.includes('MANA'), false);
+      assert.ok(pxSeen.includes('x3'), '移动端药水角标应读取背包中的治疗药水数量');
+
+      // 7. closeAllModals() 与 UI proxy setter 直写 U.*
+      UI.invMove = { uid: 1 };
+      UI.campConfirm = 'sellJunk';
+      UI.campMissingSlots = [{ slot: 'ring' }];
+      UI.licenseScroll = 4;
+      assert.deepEqual(U.invMove, { uid: 1 });
+      assert.equal(U.campConfirm, 'sellJunk');
+      assert.equal(U.campMissingSlots.length, 1);
+      assert.equal(U.licenseScroll, 4);
+      U.invOpen = true; U.forgeOpen = true; U.worldMapOpen = true; U.campTab = 'stash'; U.riftSel = { kind: 'portal' }; U.itemMenu = { where: 'bag' };
+      assert.equal(hasOpenModal(), true);
+      closeAllModals();
+      assert.equal(hasOpenModal(), false);
+      assert.equal(U.invMove, null);
+      assert.equal(U.campConfirm, null);
+      assert.equal(U.campMissingSlots, null);
+      assert.equal(U.licenseScroll, 0);
+      assert.equal(U._listScroll, null);
+    });
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+    G.portal = prevExtraG.portal;
+    G.result = prevExtraG.result;
+    G.paused = prevExtraG.paused;
+    Object.assign(U, {
+      W: prevUi.W, H: prevUi.H, mx: prevUi.mx, my: prevUi.my, inside: prevUi.inside,
+      _hits: prevUi.hits, _isTouch: prevUi._isTouch, lmbDown: prevUi.lmbDown,
+      invOpen: prevUi.invOpen, invTab: prevUi.invTab, invSel: prevUi.invSel,
+      invMove: prevUi.invMove, invConfirm: prevUi.invConfirm,
+      forgeOpen: prevUi.forgeOpen, worldMapOpen: prevUi.worldMapOpen,
+      campTab: prevUi.campTab, campSel: prevUi.campSel,
+      campConfirm: prevUi.campConfirm, campMissingSlots: prevUi.campMissingSlots,
+      licenseScroll: prevUi.licenseScroll, riftSel: prevUi.riftSel, itemMenu: prevUi.itemMenu,
+      _scrollArea: prevUi._scrollArea, _listScroll: prevUi._listScroll, _bagGrid: prevUi._bagGrid,
+    });
+  }
+});
+
+test('V1.3 fun overhaul: combat juice, 3-hit combo, perfect dodge, lockpick sweet-spot, stealth UI & bugfixes', () => {
+  const prevDocument = globalThis.document;
+  const prevCam = R.cam;
+  const prevExtraG = {
+    hitstop: G.hitstop, streak: G.streak, streakT: G.streakT,
+    portal: G.portal, result: G.result, floorSlain: G.floorSlain,
+  };
+  const prevZoomPulse = CAM.zoomPulse;
+  const prevUi = {
+    W: U.W, H: U.H, hits: U._hits.slice(), _isTouch: U._isTouch,
+    forgeOpen: U.forgeOpen, riftSel: U.riftSel, campTab: U.campTab,
+    _soundCues: U._soundCues.slice(), _resultRef: U._resultRef, _resultAnimT: U._resultAnimT,
+    _lastLootVal: U._lastLootVal, _visLootVal: U._visLootVal, _lootFlash: U._lootFlash,
+  };
+
+  const makeMockCtx = () => {
+    const arcCalls = [];
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, fillRect() {}, strokeRect() {}, drawImage() {},
+      moveTo() {}, lineTo() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {},
+      arc(cx, cy, r, start, end) { arcCalls.push({ cx, cy, r, start, end }); },
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, arcCalls, textCalls };
+  };
+
+  globalThis.document = {
+    createElement() { const m = makeMockCtx(); return { width: 0, height: 0, getContext() { return m.ctx; } }; },
+  };
+
+  const sfxSeen = [];
+  const noiseSeen = [];
+  const bannersSeen = [];
+  const lootFlashSeen = [];
+
+  try {
+    withCleanRaidState(() => {
+      BUS.clear();
+      BUS.on('sfx', e => { if (e) sfxSeen.push(e.name); });
+      BUS.on('noise', e => { if (e) noiseSeen.push(e); });
+      BUS.on('ui:banner', e => { if (e) bannersSeen.push(e.title); });
+      BUS.on('ui:lootFlash', e => { if (e) lootFlashSeen.push(e); });
+
+      // 1. 全 10 个新程序化 SFX 注册
+      for (const name of [
+        'legendaryDrop', 'setDrop', 'shieldBreak', 'shieldBlock',
+        'perfectDodge', 'backstab', 'lockClick', 'heartbeat', 'extractTick', 'extractDone',
+      ]) {
+        assert.equal(AU.has(name), true, `AU 应注册新音效 ${name}`);
+      }
+
+      const makeMockBoard = (zone = 'green') => ({
+        zoneAt: () => zone,
+        heightAt: () => 0,
+        dRoadAt: () => 99,
+        colliders: { circles: [], capsules: [] },
+        forEachColliderNear() {},
+      });
+
+      // 2. 三段连击循环与 16 耐力守恒 + 第三段加强
+      G.B = makeMockBoard('green');
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      h.stamina = 100;
+      assert.equal(triggerHeroAttack(0, 4, true, { charged: false }), true);
+      assert.equal(h.combo, 1);
+      assert.equal(h.stamina, 84);
+      h.atk = -1;
+
+      assert.equal(triggerHeroAttack(0, 4, true, { charged: false }), true);
+      assert.equal(h.combo, 2);
+      assert.equal(h.stamina, 68);
+      h.atk = -1;
+
+      assert.equal(triggerHeroAttack(0, 4, true, { charged: false }), true);
+      assert.equal(h.combo, 3);
+      assert.equal(h.stamina, 52);
+      h.atk = -1;
+
+      assert.equal(triggerHeroAttack(0, 4, true, { charged: false }), true);
+      assert.equal(h.combo, 1);
+      assert.equal(h.stamina, 36);
+      h.atk = -1;
+
+      // 超时 / 重击重置回第 1 段
+      h.stamina = 100;
+      h.combo = 2; h.comboReset = 0;
+      triggerHeroAttack(0, 4, true, { charged: false });
+      assert.equal(h.combo, 1);
+      h.atk = -1; h.combo = 2; h.comboReset = 1.0; h.stamina = 100;
+      triggerHeroAttack(0, 4, true, { charged: true });
+      assert.equal(h.combo, 1);
+      assert.equal(h.comboReset, 0);
+      h.atk = -1; h.atkCharged = false;
+
+      // 第 3 段终结斩伤害加成（1.25x，正面攻击不触发背刺）
+      const mFin = makeDummyMon({ x: 0, z: 1.8, hp: 500, maxHp: 500, yaw: PI });
+      G.mons = [mFin];
+      h.stats.dmg = 100; h.stats.crit = 0; h.yaw = 0;
+      h.atk = 0.43; h.struck = false; h.atkDur = 1.0; h.atkCharged = false; h.combo = 3;
+      updateHero(0.02, { aimX: 0, aimZ: 2 });
+      assert.equal(h.struck, true);
+      assert.ok(500 - mFin.hp >= 117 && 500 - mFin.hp <= 133, `第 3 段应触发纯正 1.25x 伤害加成，实造成 ${500 - mFin.hp}`);
+      h.atk = -1;
+
+      // 3. 极限闪避：回耐 +20、反击加成、顿帧与镜头脉冲、冷却防连触
+      sfxSeen.length = 0; clearFloaters();
+      h.dodgeT = 0.2; h.invuln = 0.3; h.perfectDodgeCd = 0;
+      h.stamina = 40; h.staminaExhausted = true; h.buffs.counter = 0;
+      G.hitstop = 0; CAM.zoomPulse = 0;
+      hitHero(25, 0, -1);
+      assert.equal(h.stamina, 60);
+      assert.equal(h.staminaExhausted, false);
+      assert.ok(h.buffs.counter > 0);
+      assert.ok(G.hitstop > 0);
+      assert.ok(CAM.zoomPulse > 0);
+      assert.ok(sfxSeen.includes('perfectDodge'));
+      assert.ok(G.floaters.some(f => f.text.includes('极限闪避')));
+      hitHero(25, 0, -1);
+      assert.equal(h.stamina, 60, 'perfectDodgeCd 内不应重复触发回耐');
+
+      // 反击同区加算（1 + 0.35 = 1.35x）
+      const mCnt = makeDummyMon({ x: 0, z: 2.0, hp: 500, maxHp: 500, yaw: PI });
+      G.mons = [mCnt];
+      clearFloaters();
+      h.dodgeT = 0; h.invuln = 0; h.buffs.counter = 2.0;
+      const cntDealt = hitArpgMonster(mCnt, 100, 'sword', 0, 1, 0, { fromX: 0, fromZ: 0 });
+      assert.ok(cntDealt >= 126 && cntDealt <= 144, `反击应同区加算 1.35x，实得 ${cntDealt}`);
+      assert.equal(h.buffs.counter, 0);
+      assert.ok(G.floaters.some(f => f.text === '反击!'));
+
+      // 4. 盾牌格挡 & 破盾顿帧反馈 + 视觉连杀播报
+      const mGuard = makeDummyMon({ x: 0, z: 2.0, hp: 600, maxHp: 600, yaw: PI, role: 'guardian' });
+      G.mons = [mGuard];
+      sfxSeen.length = 0; clearFloaters(); G.hitstop = 0;
+      hitArpgMonster(mGuard, 100, 'sword', 0, 1, 0, { fromX: 0, fromZ: 0 });
+      assert.ok(sfxSeen.includes('shieldBlock'));
+      assert.ok(G.floaters.some(f => f.text === '格挡!'));
+
+      sfxSeen.length = 0; clearFloaters(); G.hitstop = 0;
+      hitArpgMonster(mGuard, 100, 'sword', 0, 1, 0, { fromX: 0, fromZ: 0, heavy: true });
+      assert.ok(sfxSeen.includes('shieldBreak'));
+      assert.ok(G.hitstop >= 0.05);
+      assert.ok(mGuard.shieldBreakT > 0);
+      assert.ok(G.floaters.some(f => f.text === '破盾!'));
+
+      clearFloaters();
+      G.streak = 0; G.streakT = 0;
+      const k1 = makeDummyMon({ x: 1, z: 1, hp: 10, maxHp: 50, yaw: 0, def: { name: '试', xp: 5, gold: 5, death: 'wisp', armorType: 'light', armor: 0, boss: false } });
+      const k2 = makeDummyMon({ x: 2, z: 1, hp: 10, maxHp: 50, yaw: 0, def: { name: '试', xp: 5, gold: 5, death: 'wisp', armorType: 'light', armor: 0, boss: false } });
+      G.mons = [k1, k2];
+      const dmgBefore = h.stats.dmg;
+      hitArpgMonster(k1, 50, 'sword', 0, 1, 0, { fromX: 0, fromZ: 0 });
+      hitArpgMonster(k2, 50, 'sword', 0, 1, 0, { fromX: 0, fromZ: 0 });
+      assert.equal(G.streak, 2);
+      assert.equal(h.stats.dmg, dmgBefore, '连杀播报不能增加战斗属性');
+      assert.ok(G.floaters.some(f => f.text === '双杀!'));
+
+      // 5. 可选撬锁甜点区
+      const relic = { kind: 'relic', x: 1, y: 0, z: 1, opened: false };
+      assert.equal(beginOpenContainer(relic), true);
+      assert.equal(G.channel.sweetSpots.length, 1);
+      sfxSeen.length = 0;
+      G.channel.t = G.channel.sweetSpots[0].pos * G.channel.dur;
+      assert.equal(tryChannelSweetSpot(), 'ok');
+      assert.ok(G.channel.t > G.channel.sweetSpots[0].pos * G.channel.dur);
+      assert.ok(sfxSeen.includes('lockClick'));
+      G.channel = null;
+
+      const safe = { kind: 'safe', x: 2, y: 0, z: 2, opened: false };
+      assert.equal(beginOpenContainer(safe), true);
+      assert.equal(G.channel.sweetSpots.length, 2);
+      noiseSeen.length = 0;
+      G.channel.t = 0.14;
+      assert.equal(tryChannelSweetSpot(), 'miss');
+      assert.equal(G.channel.t, 0);
+      assert.ok(noiseSeen.some(n => n.kind === 'lockFail' && n.r === 18));
+      G.channel = null;
+
+      // 6. 真实 Bug 修复验证：yellow 区域加 ilvl、bountyLine 补全、Boss 核心特效
+      G.B = makeMockBoard('yellow');
+      G.level = 0;
+      G.loot = [];
+      const eliteCp = { x: 3, y: 0, z: 3, role: 'elite', name: '精英', looted: false };
+      lootCorpse(eliteCp);
+      const gearDrop = (eliteCp.items || []).find(it => it && it.slot !== 'junk' && it.slot !== 'consumable' && it.slot !== 'skillbook');
+      assert.ok(gearDrop && gearDrop.ilvl === 2, `腹地(yellow)遗骸装备应吃到 +1 ilvl=2，实得 ${gearDrop?.ilvl}`);
+
+      G.portal = { x: 0, y: 0, z: 0 };
+      CAMP.bounties = [
+        { id: 'slay', tier: 0, target: 4, pay: 110, prog: 1 },
+        { id: 'deep', tier: 0, target: 1, pay: 160, prog: 0 },
+        { id: 'backstab', tier: 0, target: 3, pay: 130, prog: 0 },
+        { id: 'goldLoot', tier: 0, target: 1, pay: 240, prog: 0 },
+      ];
+      G.raidLog = { boxes: 0, guardians: 2, backstabs: 2, visitedRed: 1, boss: 0, keyExit: 0, scavengers: 0, pois: 0 };
+      h.bag = [rollItem(0, 'legendary', 'weapon')];
+      U.W = 800; U.H = 480; U._isTouch = false; U.riftSel = { kind: 'portal' }; U._hits.length = 0;
+      const rmMock = makeMockCtx();
+      drawRiftMenu(rmMock.ctx);
+      const bLine = rmMock.textCalls.find(t => t.str.startsWith('悬赏：'));
+      assert.ok(bLine && bLine.str.includes('清剿令 3/4') && bLine.str.includes('深潜令 1/1') && bLine.str.includes('暗影令 2/3') && bLine.str.includes('摸金令 1/1'), `bountyLine 应实时统计 4 类悬赏: ${bLine?.str}`);
+      U.riftSel = null;
+
+      sfxSeen.length = 0; bannersSeen.length = 0; lootFlashSeen.length = 0;
+      spawnLoot(0, 0, 0, rollBossCore());
+      assert.ok(sfxSeen.includes('legendaryDrop'));
+      assert.ok(bannersSeen.some(t => t.includes('首领核心')));
+      assert.equal(lootFlashSeen[0]?.color, '#ff7043');
+
+      // 7. 营地快捷筹备条（仅营地显示）、潜行视觉 & 撤离滚动结算
+      G.scene = 'camp'; G.phase = 'play'; closeAllModals();
+      U.W = 1024; U.H = 768; U._isTouch = false; U._hits.length = 0;
+      drawTopLeft(makeMockCtx().ctx);
+      const campQuick = U._hits.filter(hit => hit.opts && hit.opts.quickPrep);
+      assert.equal(campQuick.length, 5, '营地应渲染 5 个快捷筹备按钮');
+      campQuick.find(hit => hit.opts.quickPrep === 'forge').fn(0);
+      assert.equal(U.forgeOpen, true);
+      closeAllModals();
+
+      G.scene = 'raid'; U._hits.length = 0;
+      drawTopLeft(makeMockCtx().ctx);
+      assert.equal(U._hits.filter(hit => hit.opts && hit.opts.quickPrep).length, 0, '局内不应渲染营地快捷条');
+
+      const cam = new THREE.PerspectiveCamera(45, 1024 / 768, 0.5, 100);
+      cam.position.set(10, 12, 10);
+      cam.lookAt(0, 0, 0);
+      cam.updateMatrixWorld(true);
+      cam.updateProjectionMatrix();
+      R.cam = cam;
+      h.x = 0; h.z = -1.5; h.yaw = 0; h.stealth = true;
+      const gVis = makeDummyMon({ x: 0, z: 0, yaw: 0, role: 'guardian', hp: 150, maxHp: 200 });
+      G.mons = [gVis];
+      G.B = makeMockBoard('green');
+      resetFog();
+      updateFog(h.x, h.z, 12, G.B);
+      G.hbars = [{ x: gVis.x, y: 1.5, z: gVis.z, f: 0.75, boss: false, elite: false, aiState: 'idle', alert: 0, heavyArmor: true, shielded: true, shieldBroken: false, name: '骸骨守卫' }];
+      beginOpenContainer({ kind: 'coffin', x: 0.2, y: 0, z: -1.4, opened: false });
+      G.channel.t = G.channel.sweetSpots[0].pos * G.channel.dur;
+      U._soundCues = [];
+      pushSoundCue(6, 4, 'alarm', '#ff6b4a', 2.0);
+      const woMock = makeMockCtx();
+      drawWorldOverlays(woMock.ctx);
+      assert.ok(woMock.textCalls.some(t => t.str.includes('背刺')), '背后潜行靠近应显示背刺提示');
+      assert.ok(woMock.textCalls.some(t => t.str === '盾') && woMock.textCalls.some(t => t.str === '甲'), '应渲染盾/甲微标');
+      assert.ok(woMock.textCalls.some(t => t.str.includes('完美撬锁')), '滑块在甜点区应显示撬锁提示');
+      assert.ok(woMock.arcCalls.length >= 2, '声源雷达应画出指向弧');
+      G.channel = null;
+
+      G.scene = 'result'; G.phase = 'over';
+      G.result = {
+        kind: 'extract', floor: 1, time: 90, kills: 5, lvl: 1, xpGain: 120,
+        leveled: 0, raidValue: 1000, gold: 200, kept: [], bounties: [], unlockedPerks: [],
+      };
+      U.W = 800; U.H = 600;
+      UI.update(0.25);
+      assert.equal(U._resultRef, G.result);
+      const resMid = makeMockCtx(); U._hits.length = 0;
+      drawRaidResult(resMid.ctx);
+      const valMid = resMid.textCalls.find(t => t.str.startsWith('总值 '));
+      assert.ok(valMid && !valMid.str.startsWith('总值 1000 '), `结算初期总值应正在滚动而非瞬间 1000: ${valMid?.str}`);
+      U._hits[0].fn(0);
+      assert.equal(U._resultAnimT, 99);
+      const resEnd = makeMockCtx();
+      drawRaidResult(resEnd.ctx);
+      assert.ok(resEnd.textCalls.some(t => t.str.startsWith('总值 1000 ')), '点击背景跳过后应显示完整总值 1000');
+    });
+  } finally {
+    BUS.clear();
+    clearFX();
+    clearFloaters();
+    resetFog();
+    globalThis.document = prevDocument;
+    R.cam = prevCam;
+    CAM.zoomPulse = prevZoomPulse;
+    Object.assign(G, prevExtraG);
+    Object.assign(U, {
+      W: prevUi.W, H: prevUi.H, _hits: prevUi.hits, _isTouch: prevUi._isTouch,
+      forgeOpen: prevUi.forgeOpen, riftSel: prevUi.riftSel, campTab: prevUi.campTab,
+      _soundCues: prevUi._soundCues, _resultRef: prevUi._resultRef, _resultAnimT: prevUi._resultAnimT,
+      _lastLootVal: prevUi._lastLootVal, _visLootVal: prevUi._visLootVal, _lootFlash: prevUi._lootFlash,
+    });
+  }
+});
+
+test('Playability overhaul: in-raid no-sell, 3-way extraction, collapse AI, combat oils, 4 maps, shop/ranks & UI', () => {
+  const prevDocument = globalThis.document;
+  const prevCam = R.cam;
+  const prevExtraG = {
+    portal: G.portal, result: G.result, mapId: G.mapId, anomaly: G.anomaly,
+    nextAnomalyT: G.nextAnomalyT, anomalyCount: G.anomalyCount, sealExitActive: G.sealExitActive,
+    extractNoiseAcc: G.extractNoiseAcc, extractAmbushCd: G.extractAmbushCd,
+    extractAmbushTimer: G.extractAmbushTimer, extractAmbushDone: G.extractAmbushDone,
+    hbars: G.hbars,
+  };
+  const prevUi = {
+    W: U.W, H: U.H, hits: U._hits.slice(), _isTouch: U._isTouch,
+    campTab: U.campTab, riftSel: U.riftSel, worldMapOpen: U.worldMapOpen,
+    hoverMon: U.hoverMon, _mapBase: U._mapBase, _mapView: U._mapView, _mapFullView: U._mapFullView,
+    _mapBaseBuf: U._mapBaseBuf, _mapViewImg: U._mapViewImg, _mapFullImg: U._mapFullImg,
+    _mapSeed: U._mapSeed, _mapBoard: U._mapBoard,
+  };
+  const makeMockCtx = () => {
+    const textCalls = [];
+    const fillRectCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, translate() {}, rotate() {}, moveTo() {}, lineTo() {}, arc() {}, drawImage() {},
+      rect() {}, roundRect() {}, strokeRect() {},
+      fillRect(x, y, w, h) { fillRectCalls.push({ x, y, w, h, fs: ctx.fillStyle }); },
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {},
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, textCalls, fillRectCalls };
+  };
+  globalThis.document = {
+    createElement: () => ({ width: 0, height: 0, getContext: () => makeMockCtx().ctx }),
+  };
+
+  try {
+    withCleanRaidState(() => {
+      // 1. 局内禁卖 & 地面丢弃；营地保留出售
+      const h = makeTestHero(0, 90);
+      G.hero = h;
+      const blueBlade = rollItem(1, 'magic', 'weapon', 'blade');
+      const keyItem = rollJunk(RIFT_KEY.id, 0);
+      const rareRing = rollItem(1, 'rare', 'ring');
+      h.bag = [blueBlade, keyItem, rareRing];
+      G.gold = 0; G.raidGold = 0;
+      assert.equal(salvageItem(0), false, '局内不能分解装备换金币');
+      assert.equal(salvageLowRarity(), false, '局内一键分解白/蓝应禁用');
+      assert.equal(h.bag.length, 3);
+      assert.equal(G.gold, 0);
+
+      const dropCnt = dropLowRarity();
+      assert.equal(dropCnt, 1, '一键丢弃只丢蓝白装/材料且保留钥匙与金/黄装');
+      assert.ok(h.bag.includes(keyItem) && h.bag.includes(rareRing));
+      assert.ok(G.loot.some(d => d && d.item === blueBlade), '被丢弃物品应静默落在地面');
+
+      G.scene = 'camp';
+      CAMP.stash = [rollJunk('ore')];
+      h.bag = CAMP.stash;
+      G.gold = 0;
+      assert.equal(sellFromStash(0), true, '营地仓库可正常出售');
+      assert.ok(G.gold > 0 && CAMP.stash.length === 0);
+
+      // 2. 三线撤离（回响之门增援与噪音、钥匙静默近道、封印祭坛 16s 守点 2 波与奖励）
+      G.scene = 'raid'; G.phase = 'play';
+      const B = buildBoard(77, 0, {}, 'raid_fixed', { mapId: 'ashen_edge', tutorial: false });
+      G.B = B;
+      G.mapId = 'ashen_edge';
+      h.x = B.gate.x; h.z = B.gate.z + 3.4;
+      G.portal = { x: B.gate.x, y: 0, z: B.gate.z + 3.4, alive: true };
+      const noiseHeard = [];
+      const unNoise = BUS.on('noise', ev => noiseHeard.push(ev));
+      try {
+        // 2a. 回响之门读条周期发出噪音并触发拦截波，拦截怪击杀不掉尸体/杂物
+        G.mons = [];
+        G.corpses = [];
+        G.extractAmbushCd = 0;
+        assert.equal(beginExtract({ kind: 'portal' }), true);
+        assert.ok(G.extracting > 0);
+        updateRaid(1.6);
+        assert.ok(noiseHeard.some(n => n && n.kind === 'alarm' && n.r >= 28), '普通撤离门应发出警报撤离噪音');
+        assert.ok(G.mons.some(m => m && m.isAmbush), '普通撤离应刷出拦截波');
+        const amb = G.mons.find(m => m && m.isAmbush);
+        amb.def = { ...amb.def, death: 'wisp' };
+        amb.role = 'guardian';
+        const corpsesBefore = G.corpses.length;
+        hitArpgMonster(amb, 99999, 'sword', 0, 0, 0, { isHeavy: true });
+        assert.ok(amb.dead);
+        assert.equal(G.corpses.length, corpsesBefore, '拦截增援怪击杀不应生成可拾取尸体');
+        assert.equal(G.raidLog.ambushKills, 1);
+
+        // 2b. 钥匙裂隙静默撤离：0 拦截怪、0 撤离噪音
+        G.extracting = 0; G.extractTarget = null; G.mons = []; noiseHeard.length = 0;
+        h.bag = [rollJunk(RIFT_KEY.id, 0)];
+        G.exits = [{ x: -60, y: 0, z: -20, kind: 'key', need: 'key', name: '西裂隙', alive: true }];
+        h.x = -60; h.z = -20;
+        assert.equal(beginExtract({ kind: 'exit', idx: 0 }), true);
+        updateRaid(1.0);
+        assert.equal(G.mons.some(m => m && m.isAmbush), false, '钥匙近道撤离不应刷拦截波');
+
+        // 2c. 封印祭坛守点：出圈暂停、进圈推进并在 2.5s/9.5s 刷 2 波增援、16s 完成发双倍奖励与封印碎片
+        G.extracting = 0; G.extractTarget = null; G.mons = [];
+        const sealEx = {
+          x: 68, y: 0, z: -22, kind: 'seal', need: null, name: '封印祭坛', alive: true,
+          active: false, holdR: SEAL_HOLD_RANGE, holdDur: SEAL_HOLD_TIME, holdT: 0, waveStage: 0, noiseAcc: 0, inRing: false,
+        };
+        G.exits = [sealEx];
+        h.x = 68; h.z = -22;
+        h.bag = []; h.safe = [null, null];
+        CAMP.gold = 100; CAMP.sealShards = 0; G.raidGold = 0;
+        assert.equal(beginExtract({ kind: 'exit', idx: 0 }), true);
+        assert.equal(sealEx.active, true);
+        h.x = 68 + 14; // 离开 8m 圈
+        updateRaid(1.0);
+        assert.equal(sealEx.holdT, 0, '离开 8m 光环进度必须暂停');
+        assert.equal(sealEx.inRing, false);
+
+        h.x = 68; h.z = -22; // 回到圈内
+        updateRaid(3.0);
+        assert.equal(sealEx.waveStage, 1, '2.5s 应触发第 1 波守点增援');
+        const w1Count = G.mons.filter(m => m && m.isAmbush).length;
+        assert.ok(w1Count >= 2);
+        updateRaid(7.0); // holdT = 10.0s >= 9.5s
+        assert.equal(sealEx.waveStage, 2, '9.5s 应触发第 2 波强敌增援');
+        assert.ok(G.mons.filter(m => m && m.isAmbush).length > w1Count);
+        updateRaid(7.0); // 完成 16s 撤离
+        assert.equal(G.scene, 'result');
+        assert.equal(G.result.kind, 'extract');
+        assert.equal(G.result.viaSeal, true);
+        assert.equal(G.result.sealShards, SEAL_SHARD_REWARD);
+        assert.equal(CAMP.sealShards, SEAL_SHARD_REWARD);
+        assert.equal(CAMP.gold, 100 + SEAL_BONUS_GOLD);
+      } finally {
+        unNoise();
+      }
+
+      // 3. 崩塌全图追猎：G.collapse 时警觉度不再掉回 0 且 guardian 无视归巢距离追击
+      G.scene = 'raid'; G.phase = 'play'; G.collapse = true; G.B = B;
+      h.x = B.gate.x; h.z = B.gate.z + 3.4;
+      G.portal = { x: B.gate.x, y: 0, z: B.gate.z + 3.4, alive: true };
+      const farGuard = makeDummyMon({ x: 0, z: -70, role: 'guardian' });
+      farGuard.homeX = 0; farGuard.homeZ = -70;
+      farGuard.alert = 30;
+      farGuard.aiState = 'alert';
+      G.mons = [farGuard];
+      let aiGoal = null;
+      for (let step = 0; step < 6; step++) aiGoal = updateMonsterAI(farGuard, 0.5, h, B);
+      assert.ok(farGuard.alert >= 65, `崩塌后警觉度不应衰减至 65 以下 (实际 ${farGuard.alert})`);
+      assert.ok(aiGoal && aiGoal.z > -70, `崩塌后驻守者应无视 leash 返回向撤离门/英雄方向追击的目标 (goal=${JSON.stringify(aiGoal)})`);
+      G.collapse = false;
+
+      // 4. 4类护甲、元素弱点/抗性与武器涂油
+      G.scene = 'raid'; G.phase = 'play';
+      const bladeWep = rollItem(2, 'rare', 'weapon', 'blade');
+      h.equip.weapon = bladeWep;
+      recalcHeroStats(h, true);
+      h.stats.crit = 0;
+      const boneMon = makeDummyMon({ x: h.x + 1.5, z: h.z, maxHp: 5000, hp: 5000 });
+      boneMon.def = { name: '骷髅', xp: 10, armorType: 'bone', armor: 1, boss: false };
+      const dBoneBlunt = hitArpgMonster(boneMon, 100, 'blunt', 0, 0, 0);
+      const dBoneSword = hitArpgMonster(boneMon, 100, 'sword', 0, 0, 0);
+      assert.ok(dBoneBlunt > dBoneSword, `骨甲对钝击(${dBoneBlunt})不应减伤而对斩击(${dBoneSword})应减伤`);
+      const ghostMon = makeDummyMon({ x: h.x + 1.5, z: h.z, maxHp: 5000, hp: 5000 });
+      ghostMon.def = { name: '怨灵', xp: 10, armorType: 'ghost', armor: 1, boss: false };
+      const dGhostSword = hitArpgMonster(ghostMon, 100, 'sword', 0, 0, 0);
+      const dGhostFire = hitArpgMonster(ghostMon, 100, 'fire', 0, 0, 0);
+      assert.ok(dGhostFire > dGhostSword, `灵体对元素(${dGhostFire})应高于轻型物理(${dGhostSword})`);
+
+      const fireWeakMon = makeDummyMon({ x: h.x + 1.5, z: h.z, maxHp: 5000, hp: 5000 });
+      fireWeakMon.def = { name: '弱火怪', xp: 10, armorType: 'none', armor: 0, weak: 'fire', boss: false };
+      const fireResMon = makeDummyMon({ x: h.x + 1.5, z: h.z, maxHp: 5000, hp: 5000 });
+      fireResMon.def = { name: '抗火怪', xp: 10, armorType: 'none', armor: 0, res: 'fire', boss: false };
+      h.bag = [rollConsumable('oil_fire', 1)];
+      assert.equal(useWeaponOil('oil_fire'), true, '应能使用烈焰涂油');
+      assert.equal(h.buffs.oilElem, 'fire');
+      assert.ok(h.buffs.oilT >= 59);
+      clearFloaters();
+      const floatSeen = [];
+      const unDmg = BUS.on('combat:damage', ev => floatSeen.push(ev));
+      try {
+        const dWeak = hitArpgMonster(fireWeakMon, 100, 'sword', 0, 0, 0);
+        const dRes = hitArpgMonster(fireResMon, 100, 'sword', 0, 0, 0);
+        assert.ok(dWeak > dRes, `烈焰涂油打弱火怪(${dWeak})必须显著高于抗火怪(${dRes})`);
+        assert.ok(G.floaters.some(f => f.text.includes('弱点 ')), '元素弱点飘字应包含「弱点 」');
+        assert.ok(G.floaters.some(f => f.text.includes(' 抗')), '元素抗性飘字应包含「 抗」');
+      } finally {
+        unDmg();
+      }
+      assert.ok(floatSeen.length >= 2);
+
+      // 5. 多地图构建与解锁条件
+      const boneBoard = buildBoard(101, 0, {}, 'raid_fixed', { mapId: 'bone_tomb', tutorial: false });
+      assert.equal(boneBoard.mapDef.id, 'bone_tomb');
+      assert.ok(boneBoard.lay.activeSealExit, '白骨王陵应生成激活封印祭坛');
+      const moltenBoard = buildBoard(202, 0, {}, 'raid_fixed', { mapId: 'molten_abyss', tutorial: false });
+      assert.equal(moltenBoard.mapDef.id, 'molten_abyss');
+      assert.ok(moltenBoard.lay.activeSealExit, '熔火深渊应生成激活封印祭坛');
+      assert.equal(isMapUnlocked('ashen_edge', { extracts: 0, lvl: 1, sealShards: 0 }), true);
+      assert.equal(isMapUnlocked('bone_tomb', { extracts: 0, lvl: 1, sealShards: 0 }), false);
+      assert.equal(isMapUnlocked('bone_tomb', { extracts: 1, lvl: 1, sealShards: 0 }), true);
+      assert.equal(isMapUnlocked('turbulence', { extracts: 0, lvl: 1, sealShards: 3 }), true);
+      assert.equal(isMapUnlocked('molten_abyss', { extracts: 3, lvl: 1, sealShards: 0 }), true);
+
+      // 6. 营地商人、防倒卖不变量、技能书升级 Lv.1→Lv.5、一键全保
+      G.scene = 'camp';
+      CAMP.up = { trader: 3 };
+      CAMP.lvl = 10;
+      CAMP.extracts = 4;
+      CAMP.unlockedFloor = 4;
+      CAMP.stash = [];
+      CAMP.gold = 5000;
+      const multMax = sellMultOf(CAMP.up, CAMP.lvl);
+      assert.ok(multMax > 1.35);
+      for (const def of SHOP_SUPPLIES) {
+        const sample = def.kind === 'junk'
+          ? rollJunk(def.junkId, 0)
+          : rollConsumable(def.cid, def.qty || 1);
+        const sellVal = salvageValue(sample);
+        assert.ok(sellVal < def.price, `${def.id} 满级卖出价(${sellVal})必须严格低于售价(${def.price})`);
+      }
+      const stock = ensureShopStock(true);
+      assert.ok(stock.length >= 3);
+      for (const entry of stock) {
+        assert.ok(salvageValue(entry.item) < entry.price, `黑市商品 ${entry.item.name} 满级卖出价必须低于售价`);
+      }
+      assert.equal(buySupply('potion'), true);
+      assert.equal(buySupply('riftKey'), true);
+      assert.equal(buyShopGear(0), true);
+      assert.equal(buyShopGear(0), false, '已售罄黑市商品不能重复购买');
+      const gBeforeReroll = CAMP.gold;
+      assert.equal(rerollShop(), true);
+      assert.equal(CAMP.gold, gBeforeReroll - SHOP_REROLL_COST);
+
+      // 技能书重复学习升级 Lv.1 -> Lv.2 -> Lv.5
+      CAMP.learnedSkills = ['warcry'];
+      CAMP.skillRanks = { warcry: 1 };
+      assert.equal(learnSkill('warcry'), 'upgraded');
+      assert.equal(CAMP.skillRanks.warcry, 2);
+      CAMP.skillRanks.warcry = 5;
+      assert.equal(learnSkill('warcry'), false, 'Lv.5 满级技能不能再消耗技能书升级');
+
+      // 一键全保
+      h.equip.weapon = rollItem(2, 'rare', 'weapon');
+      h.equip.armor = rollItem(2, 'magic', 'armor');
+      h.equip.weapon.insured = false;
+      h.equip.armor.insured = false;
+      CAMP.equip = h.equip;
+      CAMP.gold = 1000;
+      const insAllRes = insureAllEquipped();
+      assert.ok(insAllRes.count >= 2 && h.equip.weapon.insured && h.equip.armor.insured);
+
+      // 7. 1 局遗骸拾取（同图可取回、跨图清除）
+      G.scene = 'raid'; G.phase = 'play';
+      G.mapId = 'ashen_edge';
+      G.B = B;
+      const lostBlade = rollItem(2, 'legendary', 'weapon', 'blade');
+      lostBlade.insured = false;
+      h.equip = { weapon: lostBlade, weapon2: null, shield: null, armor: null, helm: null, gloves: null, boots: null, belt: null, amulet: null, ring: null };
+      h.bag = []; h.safe = [null, null];
+      const deathRep = settleRaid('death');
+      assert.equal(deathRep.hasCorpse, true);
+      assert.ok(CAMP.corpse && CAMP.corpse.mapId === 'ashen_edge');
+
+      // 进入同一张地图应生成先遣遗骸，拾取后还回装备并清空 CAMP.corpse
+      G.scene = 'raid'; G.phase = 'play'; G.mapId = 'ashen_edge';
+      G.corpses = []; G.exits = [];
+      onFloorReady(B);
+      const pc = G.corpses.find(c => c && c.role === 'playerCorpse');
+      assert.ok(pc && !pc.looted, '同图重返应生成先遣遗骸');
+      h.bag = [];
+      lootCorpse(pc);
+      assert.equal(pc.looted, true);
+      assert.ok(h.bag.some(it => it && it.name === lostBlade.name), '拾取遗骸应恢复遗失装备');
+      assert.equal(CAMP.corpse, null);
+
+      // 跨图会清空上一局遗骸
+      CAMP.corpse = { mapId: 'ashen_edge', x: 0, z: 0, items: [rollItem(1, 'rare', 'ring')] };
+      G.corpses = [];
+      onFloorReady(boneBoard);
+      assert.equal(CAMP.corpse, null, '进另一张图应清空上一局未取的遗骸');
+
+      // 8. 中局动态裂隙异象
+      G.scene = 'raid'; G.phase = 'play'; G.B = B;
+      G.containers = []; G.anomaly = null; G.mons = [];
+      const anom = spawnRiftAnomaly();
+      assert.ok(anom && G.anomaly === anom);
+      assert.ok(G.containers.some(c => c && c.isAnomaly));
+      assert.ok(G.mons.some(m => m && m.elite), '裂隙异象应伴随精英护卫');
+
+      // 9. UI 响应式冒烟检查（1280x720 & 667x375）：商人页签、4地图出发门、封印条、S/A/B/C结算+乱流解锁文字、悬浮护甲/弱点、雷达/大地图/边缘罗盘
+      for (const [w, ht, touch] of [[1280, 720, false], [667, 375, true]]) {
+        U.W = w; U.H = ht; U._isTouch = touch;
+
+        G.scene = 'camp'; G.phase = 'play';
+        CAMP.unlockedMaps = ['ashen_edge', 'bone_tomb', 'turbulence'];
+        CAMP.corpse = { mapId: 'bone_tomb', x: 0, z: 0, items: [lostBlade] };
+        U.campTab = 'shop'; U.riftSel = null; U._hits.length = 0;
+        const shopMock = makeMockCtx();
+        drawCampPanel(shopMock.ctx);
+        const shopTxt = shopMock.textCalls.map(t => t.str).join('');
+        assert.ok(shopTxt.includes('常驻军需补给') && shopTxt.includes('裂隙钥匙'), `${w}x${ht} 商人页应正常绘制`);
+
+        U.campTab = null; U.riftSel = { kind: 'portal' }; U._hits.length = 0;
+        const riftMock = makeMockCtx();
+        drawRiftMenu(riftMock.ctx);
+        const riftTxt = riftMock.textCalls.map(t => t.str).join('');
+        assert.ok(riftTxt.includes('灰烬边陲') && riftTxt.includes('白骨王陵') && riftTxt.includes('遗骸'), `${w}x${ht} 出发门应显示4地图与遗骸提示`);
+        U.riftSel = null;
+
+        G.scene = 'raid'; G.phase = 'play'; G.B = B;
+        G.extracting = 0;
+        G.exits = [
+          { x: 68, y: 0, z: -22, kind: 'seal', alive: true, active: true, holdT: 6.4, holdDur: 16, inRing: true },
+          { x: -60, y: 0, z: -20, kind: 'key', need: 'key', alive: true },
+        ];
+        G.sealExitActive = G.exits[0];
+        U._hits.length = 0;
+        const barMock = makeMockCtx();
+        drawExtractBar(barMock.ctx);
+        assert.ok(barMock.textCalls.some(t => t.str.includes('封印充能')), `${w}x${ht} 封印充能条应正常显示`);
+
+        const fireBoss = makeDummyMon({ x: h.x + 2, z: h.z, maxHp: 1000, hp: 700 });
+        fireBoss.def = { name: '骨王', armorType: 'heavy', weak: 'shock', boss: true };
+        fireBoss.aggro = true;
+        U.hoverMon = fireBoss;
+        const topMock = makeMockCtx();
+        drawTopCenterObjective(topMock.ctx);
+        const topTxt = topMock.textCalls.map(t => t.str).join('');
+        assert.ok(topTxt.includes('重甲') && topTxt.includes('弱雷'), `${w}x${ht} 悬停目标应显示护甲与元素弱点`);
+        U.hoverMon = null;
+
+        if (!touch) {
+          h.buffs.oilElem = 'fire';
+          h.buffs.oilT = 25;
+          h.equip.weapon2 = rollItem(1, 'magic', 'weapon', 'blade');
+          const conMock = makeMockCtx();
+          drawConsole(conMock.ctx);
+          assert.ok(conMock.textCalls.some(t => t.str.includes('火油')), '桌面底部控制台应正常绘制含涂油增益与副武器按钮');
+          h.buffs.oilT = 0;
+        }
+
+        G.corpses = [{ x: -30, y: 0, z: -30, role: 'playerCorpse', looted: false }];
+        h.x = B.gate.x; h.z = B.gate.z + 3.4;
+        U.worldMapOpen = true;
+        drawMinimap(makeMockCtx().ctx);
+        const wmMock = makeMockCtx();
+        drawWorldMapModal(wmMock.ctx);
+        const wmTxt = wmMock.textCalls.map(t => t.str).join('');
+        assert.ok(wmTxt.includes('封印祭坛') && wmTxt.includes('异象') && wmTxt.includes('遗骸'), `${w}x${ht} 世界地图应无迷雾显示封印/异象/遗骸`);
+        U.worldMapOpen = false;
+
+        G.collapse = true;
+        const compMock = makeMockCtx();
+        drawWorldOverlays(compMock.ctx);
+        assert.ok(compMock.textCalls.some(t => t.str.includes('m')), `${w}x${ht} 世界边缘罗盘应显示距离提示`);
+        G.collapse = false;
+
+        G.scene = 'result'; G.phase = 'over';
+        G.result = {
+          kind: 'extract', floor: 1, time: 180, kills: 12, lvl: 2, xpGain: 160,
+          leveled: 0, raidValue: 1300, gold: 420, viaSeal: true, sealGold: SEAL_BONUS_GOLD,
+          sealShards: SEAL_SHARD_REWARD, sealXp: SEAL_BONUS_XP, greedBonusPct: 30,
+          grade: 'S', unlockedMaps: ['turbulence'], kept: [], bounties: [], unlockedPerks: [],
+        };
+        U._resultRef = G.result; U._resultAnimT = 99;
+        U._hits.length = 0;
+        const resMock = makeMockCtx();
+        drawRaidResult(resMock.ctx);
+        const resTxt = resMock.textCalls.map(t => t.str).join('');
+        assert.ok(resTxt.includes('S 级') && resTxt.includes('裂隙乱流') && resTxt.includes('封印守点奖'), `${w}x${ht} 结算应正确显示评级与乱流解锁名称`);
+      }
+    });
+  } finally {
+    BUS.clear();
+    clearFX();
+    clearFloaters();
+    resetFog();
+    globalThis.document = prevDocument;
+    R.cam = prevCam;
+    Object.assign(G, prevExtraG);
+    Object.assign(U, {
+      W: prevUi.W, H: prevUi.H, _hits: prevUi.hits, _isTouch: prevUi._isTouch,
+      campTab: prevUi.campTab, riftSel: prevUi.riftSel, worldMapOpen: prevUi.worldMapOpen,
+      hoverMon: prevUi.hoverMon, _mapBase: prevUi._mapBase, _mapView: prevUi._mapView,
+      _mapFullView: prevUi._mapFullView, _mapBaseBuf: prevUi._mapBaseBuf, _mapViewImg: prevUi._mapViewImg,
+      _mapFullImg: prevUi._mapFullImg, _mapSeed: prevUi._mapSeed, _mapBoard: prevUi._mapBoard,
+    });
+  }
+});
+
+test('Tarkov loot modal: 容器/遗骸弹窗搜刮、双向转移、满包直接换装、直存保险箱、一键全拿、残留免读条重开与标签防重叠', () => {
+  const prevCam = R.cam;
+  const prevUi = {
+    W: U.W, H: U.H, hits: U._hits.slice(), _isTouch: U._isTouch,
+    lootTarget: U.lootTarget, lootSel: U.lootSel, lootScroll: U.lootScroll,
+    _scrollArea: U._scrollArea, _bagGrid: U._bagGrid,
+  };
+  const makeMockCtx = () => {
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, translate() {}, rotate() {}, moveTo() {}, lineTo() {}, arc() {}, drawImage() {},
+      rect() {}, roundRect() {}, fillRect() {}, strokeRect() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, textCalls };
+  };
+
+  try {
+    withCleanRaidState(() => {
+      const B = buildBoard(88, 0, {}, 'raid_fixed', { mapId: 'ashen_edge', tutorial: false });
+      G.B = B;
+      G.scene = 'raid';
+      G.phase = 'play';
+      const h = makeTestHero(0, 0);
+      G.hero = h;
+      G.loot = [];
+      G.containers = [];
+      G.corpses = [];
+
+      const openedEvents = [];
+      const unOpen = BUS.on('ui:openLoot', ev => openedEvents.push(ev));
+      try {
+        // 1. 开箱进容器弹窗列表、高稀有度排在最前、地面零物品堆叠
+        const safeBox = { kind: 'safe', x: 0.5, y: 0, z: 0.5, zone: 'red', opened: false, _savedProg: 0 };
+        G.containers.push(safeBox);
+        assert.equal(openContainer(safeBox), true);
+        assert.equal(G.loot.length, 0, '开箱不应往地面狂喷战利品');
+        assert.ok(hasLootLeft(safeBox) && safeBox.items.length >= 4);
+        assert.equal(openedEvents.length, 1);
+        assert.equal(openedEvents[0].target, safeBox);
+
+        // 2. 满包状态下直接换装（新武器穿上，旧武器进容器）、直存保险箱（且首领核心被拒）、拿入背包与反向放回容器
+        h.bag = [];
+        for (let i = 0; i < BAG_CAP; i++) h.bag.push(rollJunk('shard'));
+        const oldSword = rollItem(0, 'common', 'weapon', 'blade');
+        const newSword = rollItem(2, 'legendary', 'weapon', 'blade');
+        const core = rollBossCore();
+        const gem = rollJunk('gem', 2);
+        h.equip.weapon = oldSword;
+        h.safe = [null, null];
+        safeBox.items = [core, newSword, gem];
+
+        assert.equal(takeContainerItem(safeBox, 0, { toSafe: true }).ok, false, '首领核心不得直存保险箱');
+        assert.equal(takeContainerItem(safeBox, 2, { toSafe: true }).ok, true, '宝石应能直接从容器存进保险箱');
+        assert.equal(h.safe[0], gem);
+
+        // 现在 safeBox.items 为 [core, newSword]；背包已满，直接从容器换装
+        const eqRes = takeContainerItem(safeBox, 1, { equip: true });
+        assert.equal(eqRes.ok, true);
+        assert.equal(eqRes.where, 'equip');
+        assert.equal(h.equip.weapon, newSword);
+        assert.ok(safeBox.items.includes(oldSword), '满包直接换装时旧装备应换入容器内');
+        assert.equal(G.loot.length, 0);
+
+        // 放回背包物品到容器，再拿取核心入袋
+        const retItem = putBagItemToContainer(safeBox, 0);
+        assert.ok(retItem && safeBox.items.includes(retItem));
+        h.bag.length = 0;
+        const shardA = rollJunk('shard');
+        const shardB = rollJunk('shard');
+        h.bag.push(shardA, shardB);
+        assert.equal(putBagItemToContainer(safeBox, h.bag.indexOf(shardA)), shardA);
+
+        // 3. 一键拿取全部：跳过超大占格装备后仍能拿走后面的小格战利品
+        h.bag = [];
+        for (let i = 0; i < BAG_CAP - 2; i++) h.bag.push(rollJunk('shard')); // 仅剩 2 格空位（放不下 2x3 巨剑，但能拿两个 1x1 小件）
+        const bigGs = rollItem(2, 'rare', 'weapon', 'greatsword'); // 2x3 放不下
+        const smallGem = rollJunk('gem', 1); // 1x1 放得下
+        const pot = rollConsumable('potion', 2); // 1x1 放得下
+        safeBox.items = [bigGs, smallGem, pot];
+        const allRes = takeAllContainerItems(safeBox);
+        assert.equal(allRes.taken, 2, '应跳过放不下的巨剑并拿光后面可放的小件');
+        assert.equal(allRes.left, 1);
+        assert.deepEqual(safeBox.items, [bigGs]);
+
+        // 4. 残留容器免读条直接重开弹窗，拿光后才彻底退出可交互队列
+        G.channel = null;
+        openedEvents.length = 0;
+        assert.equal(nearestContainer(h, 2.6), safeBox);
+        const inter = findNearbyInteract();
+        assert.ok(inter && inter.label.includes('余 1 件'));
+        assert.equal(beginOpenContainer(safeBox), true);
+        assert.equal(G.channel, null, '已开容器重开不应重新读条');
+        assert.equal(openedEvents.length, 1);
+        assert.ok(openedEvents[0].target === safeBox);
+        safeBox.items = [];
+        assert.equal(nearestContainer(h, 2.6), null);
+
+        // 5. 尸体（含先遣遗骸溢出）与免读条重开
+        const cp = { x: 0.8, y: 0, z: 0.2, role: 'boss', name: '骨王的遗骸', looted: false };
+        G.corpses.push(cp);
+        h.bag = [];
+        openedEvents.length = 0;
+        assert.equal(lootCorpse(cp), true);
+        assert.ok(cp.looted && hasLootLeft(cp));
+        assert.equal(G.loot.length, 0);
+        assert.equal(openedEvents.length, 1);
+        assert.equal(nearestCorpse(h, 2.6), cp);
+        openedEvents.length = 0;
+        assert.equal(beginLootCorpse(cp), true);
+        assert.equal(G.channel, null);
+        assert.equal(openedEvents.length, 1);
+
+        // 先遣遗骸溢出直接进容器列表并弹窗，而非扔回地面
+        h.bag = [];
+        for (let i = 0; i < BAG_CAP; i++) h.bag.push(rollJunk('shard'));
+        h.equip.weapon = oldSword;
+        const pc = {
+          x: 0.4, y: 0, z: 0.4, role: 'playerCorpse', name: '先遣遗骸', looted: false,
+          playerItems: [bigGs],
+        };
+        G.corpses.push(pc);
+        openedEvents.length = 0;
+        assert.equal(lootCorpse(pc), true);
+        assert.deepEqual(pc.items, [bigGs]);
+        assert.equal(G.loot.length, 0);
+        assert.equal(openedEvents.length, 1);
+
+        // 6. 智能地面 [E]：优先拾取能放下且高稀有度物品，不被脚边放不下的白装卡死
+        G.corpses = [];
+        h.bag = [];
+        for (let i = 0; i < BAG_CAP - 1; i++) h.bag.push(rollJunk('shard')); // 剩 1 格
+        const farKey = rollJunk(RIFT_KEY.id, 0); // 1x1 高优先级
+        G.loot = [
+          { x: h.x + 0.3, y: 0, z: h.z, item: bigGs, alive: true }, // 很近但放不下
+          { x: h.x + 2.2, y: 0, z: h.z, item: farKey, alive: true }, // 稍远但放得下且是钥匙
+        ];
+        const smartInter = findNearbyInteract();
+        assert.ok(smartInter && smartInter.kind === 'loot' && smartInter.label.includes('裂隙钥匙'), `智能E应跳过放不下大件并选中裂隙钥匙: ${smartInter?.label}`);
+        assert.equal(tryInteract(), true);
+        assert.ok(h.bag.includes(farKey));
+
+        // 7. 分栏弹窗响应式渲染（1280x720 & 667x375）、hasOpenModal / closeAllModals / 走远自动关闭
+        openLootModal({ kind: 'container', target: safeBox, name: '警报保险箱' });
+        safeBox.items = [newSword, smallGem];
+        openLootModal({ kind: 'container', target: safeBox, name: '警报保险箱' });
+        assert.equal(hasOpenModal(), true);
+        for (const [w, ht, touch] of [[1280, 720, false], [667, 375, true]]) {
+          U.W = w; U.H = ht; U._isTouch = touch; U._hits.length = 0;
+          const lm = makeMockCtx();
+          drawLootModal(lm.ctx);
+          const joined = lm.textCalls.map(t => t.str).join('');
+          assert.ok(joined.includes('警报保险箱') && joined.includes('拿取'), `${w}x${ht} 搜刮弹窗应完整绘制`);
+          assert.ok(U._hits.some(hit => hit.opts && hit.opts.close), `${w}x${ht} 搜刮弹窗应包含关闭按钮`);
+        }
+        // 走远自动关闭
+        h.x = safeBox.x + 8.0;
+        UI.update(0.016);
+        assert.equal(U.lootTarget, null, '远离容器 5.2m 后应自动关闭搜刮弹窗');
+        openLootModal({ kind: 'container', target: safeBox, name: '警报保险箱' });
+        closeAllModals();
+        assert.equal(U.lootTarget, null);
+
+        // 8. 地面残留掉落物标签垂直防重叠
+        clearFloaters();
+        h.x = 0; h.z = 5;
+        const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 200);
+        cam.position.set(0, 14, 16);
+        cam.lookAt(0, 0, 5);
+        cam.updateMatrixWorld();
+        R.cam = cam;
+        updateFog(0, 5, 14, B);
+        G.loot = [
+          { x: 0, y: 0, z: 5, item: rollJunk('gem', 2), alive: true },
+          { x: 0.05, y: 0, z: 5.05, item: rollItem(2, 'legendary', 'ring'), alive: true },
+        ];
+        U.W = 1280; U.H = 720; U._hits.length = 0;
+        const wo = makeMockCtx();
+        drawWorldOverlays(wo.ctx);
+        const tagCalls = wo.textCalls.filter(t => t.str.includes('晶石') || t.str.includes(G.loot[1].item.name));
+        assert.equal(tagCalls.length, 2);
+        assert.ok(Math.abs(tagCalls[0].y - tagCalls[1].y) >= 20, `同坐标地面掉落标签必须垂直错开防重叠 (${tagCalls[0].y} vs ${tagCalls[1].y})`);
+        const lootHits = U._hits.filter(hit => hit.opts && hit.opts.groundLoot);
+        assert.equal(lootHits.length, 2);
+        assert.ok(Math.abs(lootHits[0].y - lootHits[1].y) >= 20, '地面掉落标签点击区也应垂直错开');
+      } finally {
+        unOpen();
+      }
+    });
+  } finally {
+    R.cam = prevCam;
+    closeLootModal();
+    Object.assign(U, {
+      W: prevUi.W, H: prevUi.H, _hits: prevUi.hits, _isTouch: prevUi._isTouch,
+      lootTarget: prevUi.lootTarget, lootSel: prevUi.lootSel, lootScroll: prevUi.lootScroll,
+      _scrollArea: prevUi._scrollArea, _bagGrid: prevUi._bagGrid,
+    });
+  }
+});
+
+test('Dual control schemes: 默认右键移动+左键攻击交互、可切WASD模式、点击容器自动寻路交互与持久化', () => {
+  const prevDocument = globalThis.document;
+  const prevCam = R.cam;
+  const prevLS = globalThis.localStorage;
+  const prevStations = G.stations;
+  const prevUi = {
+    W: U.W, H: U.H, hits: U._hits.slice(), _isTouch: U._isTouch,
+    lmbDown: U.lmbDown, rmbDown: U.rmbDown, ctrlMode: U.ctrlMode,
+    pendingInteract: U.pendingInteract, campTab: U.campTab,
+  };
+  const memStore = new Map();
+  globalThis.localStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => { memStore.set(k, String(v)); },
+  };
+  const makeMockCtx = () => {
+    const textCalls = [];
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, fill() {}, stroke() {},
+      setLineDash() {}, translate() {}, rotate() {}, moveTo() {}, lineTo() {}, arc() {}, drawImage() {},
+      rect() {}, roundRect() {}, fillRect() {}, strokeRect() {},
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      measureText(s) { return { width: String(s || '').length * 8 }; },
+      createImageData(w, h) { return { data: new Uint8ClampedArray((w || 1) * (h || 1) * 4) }; },
+      putImageData() {},
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') textCalls.push({ str: String(str), x, y }); },
+    };
+    return { ctx, textCalls };
+  };
+  globalThis.document = {
+    createElement: () => ({ width: 0, height: 0, getContext: () => makeMockCtx().ctx }),
+  };
+
+  try {
+    withCleanRaidState(() => {
+      const B = buildBoard(55, 0, {}, 'raid_fixed', { mapId: 'ashen_edge', tutorial: false });
+      G.B = B;
+      G.scene = 'raid';
+      G.phase = 'play';
+      const h = makeTestHero(0, 0);
+      h.equip.weapon = rollItem(1, 'rare', 'weapon', 'blade');
+      recalcHeroStats(h, true);
+      G.hero = h;
+      R.cam = null; // 依赖 screenToWorld 回落与世界距离判定（不依赖 3D 摄像机）
+
+      // 1. 默认操作模式应为 rmb_move
+      assert.equal(U.ctrlMode, 'rmb_move');
+
+      // 2. rmb_move 下左键点空地：lmbMode='attack'，不会设置 moveTarget，保持原地进入攻击/蓄力
+      G.containers = [];
+      G.corpses = [];
+      G.loot = [];
+      G.mons = [];
+      G.portal = null;
+      handlePrimaryWorldDown(900, 400, false);
+      assert.equal(h.lmbMode, 'attack');
+      assert.equal(h.moveTarget, null, '左键点空地绝不能误走到怪堆里');
+      assert.equal(U.lmbDown, true);
+      updateHero(0.28, { holdLmb: true, aimX: 5, aimZ: 0 });
+      assert.equal(h.charging, true, '左键空地长按应直接蓄力');
+      assert.equal(Math.hypot(h.x, h.z), 0, '左键攻击不应向空地移动');
+      U.lmbDown = false;
+      updateHero(0.05, { holdLmb: false, aimX: 5, aimZ: 0 });
+
+      // 3. rmb_move 下右键点击/按住移动：设置 moveTarget 并行走，不会误放 Slot 0 武技
+      const cdBefore = h.skillCds[0] || 0;
+      handleSecondaryWorldDown(700, 300);
+      assert.ok(h.moveTarget, '右键在 rmb_move 模式下应设置移动目标');
+      assert.equal(U.rmbDown, true);
+      assert.equal(h.skillCds[0] || 0, cdBefore, 'rmb_move 右键移动不应消耗武技冷却');
+      updateHero(0.3, { holdMove: true, aimX: 6, aimZ: 0 });
+      assert.ok(h.x > 0.2, `右键持续移动应推动角色前进 (x=${h.x})`);
+      U.rmbDown = false;
+
+      // 4. 点击远处的容器：先自动走过去，走进 INTERACT_RANGE 后自动读条开箱；Shift+LMB 强制攻击
+      h.x = 0; h.z = 0; h.moveTarget = null;
+      const farBox = { kind: 'crate', x: 5.0, y: 0, z: 0, opened: false, _savedProg: 0 };
+      G.containers = [farBox];
+      // 使用 Cam 使得 screenToWorld 能反投到 (5, 0, 0) 附近，或直接测试 requestInteractTarget & handlePrimaryWorldDown
+      const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 200);
+      cam.position.set(2.5, 16, 12);
+      cam.lookAt(2.5, 0, 0);
+      cam.updateMatrixWorld();
+      R.cam = cam;
+      U.W = 1280; U.H = 720;
+      const boxProj = proj(farBox.x, 0.65, farBox.z);
+      assert.ok(boxProj && boxProj.on);
+
+      // Shift+LMB 点箱子旁边强行原地攻击，不设 pendingInteract
+      handlePrimaryWorldDown(boxProj.x, boxProj.y, true);
+      assert.equal(U.pendingInteract, null, 'Shift+左键应强制攻击而不触发交互');
+      assert.equal(h.lmbMode, 'attack');
+      U.lmbDown = false;
+
+      // 正常左键点远处箱子：进入寻路并挂起 pendingInteract
+      handlePrimaryWorldDown(boxProj.x, boxProj.y, false);
+      assert.ok(U.pendingInteract && U.pendingInteract.obj === farBox, '左键点远处容器应挂起自动交互');
+      assert.ok(h.moveTarget && Math.hypot(h.moveTarget.x - farBox.x, h.moveTarget.z - farBox.z) < 0.2);
+
+      // 模拟走近到容器交互半径内后，tickPendingInteract 自动开始开箱读条
+      h.x = farBox.x - 1.5; h.z = 0;
+      G.channel = null;
+      tickPendingInteract();
+      assert.equal(U.pendingInteract, null);
+      assert.ok(G.channel && G.channel.target === farBox, '到达箱子交互半径后应自动开始搜刮读条');
+      G.channel = null;
+
+      // 5. 营地设施点击自动交互
+      G.scene = 'camp';
+      G.containers = [];
+      const depot = { kind: 'campDepot', x: 1, y: 0, z: 0, alive: true };
+      G.stations = [depot];
+      h.x = 1; h.z = 0;
+      updateFog(1, 0, 14, B);
+      const stProj = proj(depot.x, 0.65, depot.z);
+      U.campTab = null;
+      handlePrimaryWorldDown(stProj.x, stProj.y, false);
+      assert.equal(U.campTab, 'stash', '营地左键点击仓库设施应打开仓库页签');
+      U.campTab = null;
+
+      // 6. 切换至 WASD 模式：右键放武器武技(Slot 0)、写入持久化、UI 键位动态切换
+      G.scene = 'raid';
+      const switched = toggleCtrlMode();
+      assert.equal(switched, 'wasd');
+      assert.equal(U.ctrlMode, 'wasd');
+      assert.equal(STORAGE.getString(STORAGE_KEYS.ctrlMode, 'rmb_move'), 'wasd');
+
+      h.moveTarget = null;
+      h.skillCds[0] = 0;
+      handleSecondaryWorldDown(700, 300);
+      assert.equal(h.moveTarget, null, 'WASD 模式下右键不应设定移动目标');
+      assert.ok(h.skillCds[0] > 0, 'WASD 模式下右键应释放 Slot 0 武技并进入冷却');
+
+      // 7. 快捷键标签与切换设置 UI 冒烟验证
+      const pxSeen = [];
+      const origPxText = PX.text;
+      PX.text = (c, str, ...rest) => {
+        pxSeen.push(String(str));
+        return origPxText(c, str, ...rest);
+      };
+      try {
+        U.W = 1280; U.H = 720; U._isTouch = false;
+        setCtrlMode('rmb_move', false);
+        pxSeen.length = 0;
+        drawConsole(makeMockCtx().ctx);
+        drawTopRightSettings(makeMockCtx().ctx, 1100, 12, false);
+        assert.ok(pxSeen.includes('1/C'), 'rmb_move 下武技格应显示 1/C');
+        assert.ok(pxSeen.includes('RM'), '右上角设置栏应渲染 RM 切换图标');
+
+        setCtrlMode('wasd', false);
+        pxSeen.length = 0;
+        drawConsole(makeMockCtx().ctx);
+        drawTopRightSettings(makeMockCtx().ctx, 1100, 12, false);
+        assert.ok(pxSeen.includes('RMB/1'), 'wasd 下武技格应显示 RMB/1');
+        assert.ok(pxSeen.includes('WS'), '右上角设置栏应渲染 WS 切换图标');
+      } finally {
+        PX.text = origPxText;
+      }
+
+      G.paused = true;
+      const pauseMock = makeMockCtx();
+      drawPauseModal(pauseMock.ctx);
+      assert.ok(pauseMock.textCalls.some(t => t.str.includes('操作模式：WASD')), '暂停菜单应显示当前操作模式切换按钮');
+      G.paused = false;
+    });
+  } finally {
+    globalThis.document = prevDocument;
+    R.cam = prevCam;
+    G.stations = prevStations;
+    clearPendingInteract();
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+    Object.assign(U, {
+      W: prevUi.W, H: prevUi.H, _hits: prevUi.hits, _isTouch: prevUi._isTouch,
+      lmbDown: prevUi.lmbDown, rmbDown: prevUi.rmbDown, ctrlMode: prevUi.ctrlMode,
+      pendingInteract: prevUi.pendingInteract, campTab: prevUi.campTab,
+    });
   }
 });

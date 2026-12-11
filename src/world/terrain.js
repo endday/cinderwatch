@@ -362,6 +362,11 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     return false;
   };
 
+  const _span = [0, 0];
+  const _subSpan = [0, 0];
+  const _hit0 = new Float32Array(32);
+  const _hit1 = new Float32Array(32);
+
   // 射线与圆的最近交点距离（未命中返回 maxDist）
   const rayCircleDist = (ox, oz, dx, dz, cx, cz, cr, maxDist) => {
     const fx = ox - cx, fz = oz - cz;
@@ -373,6 +378,22 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     if (disc < 0) return maxDist;
     const t = -b - Math.sqrt(disc);
     return (t >= 0 && t < maxDist) ? t : maxDist;
+  };
+
+  // 射线与圆的贯穿区间 [tEnter, tExit]（用于迷雾光线穿过遮挡体表面并挡住后方）
+  const rayCircleSpan = (ox, oz, dx, dz, cx, cz, cr, maxDist, out) => {
+    const fx = ox - cx, fz = oz - cz;
+    const b = fx * dx + fz * dz;
+    const c = fx * fx + fz * fz - cr * cr;
+    if (c <= 0 || b > 0) return false;
+    const disc = b * b - c;
+    if (disc < 0) return false;
+    const s = Math.sqrt(disc);
+    const tEnter = -b - s;
+    if (tEnter < 0 || tEnter >= maxDist) return false;
+    out[0] = tEnter;
+    out[1] = Math.min(maxDist, -b + s);
+    return true;
   };
 
   // 射线与线段胶囊体的最近交点距离（用于地标墙/断墙）
@@ -387,6 +408,32 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
       best = rayCircleDist(ox, oz, dx, dz, cap.bx, cap.bz, r, best);
     }
     return best;
+  };
+
+  const rayCapsuleSpan = (ox, oz, dx, dz, cap, maxDist, out) => {
+    const mx = (cap.ax + cap.bx) * 0.5, mz = (cap.az + cap.bz) * 0.5;
+    const halfLen = Math.hypot(cap.bx - cap.ax, cap.bz - cap.az) * 0.5;
+    const r = Math.max(0.55, cap.r || 0.5);
+    let hit = false, eMin = maxDist, eMax = 0;
+    if (rayCircleSpan(ox, oz, dx, dz, mx, mz, r, maxDist, _subSpan)) {
+      hit = true; eMin = _subSpan[0]; eMax = _subSpan[1];
+    }
+    if (halfLen > 0.6) {
+      if (rayCircleSpan(ox, oz, dx, dz, cap.ax, cap.az, r, maxDist, _subSpan)) {
+        hit = true;
+        if (_subSpan[0] < eMin) eMin = _subSpan[0];
+        if (_subSpan[1] > eMax) eMax = _subSpan[1];
+      }
+      if (rayCircleSpan(ox, oz, dx, dz, cap.bx, cap.bz, r, maxDist, _subSpan)) {
+        hit = true;
+        if (_subSpan[0] < eMin) eMin = _subSpan[0];
+        if (_subSpan[1] > eMax) eMax = _subSpan[1];
+      }
+    }
+    if (!hit) return false;
+    out[0] = eMin;
+    out[1] = Math.min(maxDist, eMax);
+    return true;
   };
 
   // 射线与长水平边界石墙胶囊体的精确交点距离
@@ -417,6 +464,47 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     const tExit = Math.min(tmaxX, tmaxZ);
     if (tExit >= 0 && tEnter <= tExit && tEnter >= 0 && tEnter < best) best = tEnter;
     return best;
+  };
+
+  const rayHorizontalCapsuleSpan = (ox, oz, dx, dz, cap, maxDist, out) => {
+    const r = cap.r || 2.0;
+    const cx0 = clamp(ox, cap.ax, cap.bx);
+    const ddx = ox - cx0, ddz = oz - cap.az;
+    if (ddx * ddx + ddz * ddz <= r * r) return false;
+    let hit = false, eMin = maxDist, eMax = 0;
+    const addSpan = (t0, t1) => {
+      if (t1 < 0 || t0 > t1) return;
+      const a = Math.max(0, t0);
+      if (a >= maxDist) return;
+      hit = true;
+      if (a < eMin) eMin = a;
+      if (t1 > eMax) eMax = t1;
+    };
+    if (rayCircleSpan(ox, oz, dx, dz, cap.ax, cap.az, r, maxDist, _subSpan)) addSpan(_subSpan[0], _subSpan[1]);
+    if (rayCircleSpan(ox, oz, dx, dz, cap.bx, cap.bz, r, maxDist, _subSpan)) addSpan(_subSpan[0], _subSpan[1]);
+    let tminX, tmaxX, tminZ, tmaxZ, skip = false;
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < cap.ax || ox > cap.bx) skip = true;
+      else { tminX = -Infinity; tmaxX = Infinity; }
+    } else {
+      const t1 = (cap.ax - ox) / dx, t2 = (cap.bx - ox) / dx;
+      tminX = Math.min(t1, t2); tmaxX = Math.max(t1, t2);
+    }
+    const zMin = cap.az - r, zMax = cap.az + r;
+    if (!skip) {
+      if (Math.abs(dz) < 1e-8) {
+        if (oz < zMin || oz > zMax) skip = true;
+        else { tminZ = -Infinity; tmaxZ = Infinity; }
+      } else {
+        const t1 = (zMin - oz) / dz, t2 = (zMax - oz) / dz;
+        tminZ = Math.min(t1, t2); tmaxZ = Math.max(t1, t2);
+      }
+    }
+    if (!skip) addSpan(Math.max(tminX, tminZ), Math.min(tmaxX, tmaxZ));
+    if (!hit) return false;
+    out[0] = eMin;
+    out[1] = Math.min(maxDist, eMax);
+    return true;
   };
 
   const raycastOccluder = (ox, oz, dx, dz, maxDist) => {
@@ -457,6 +545,62 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     return best;
   };
 
+  // 迷雾射线只截断遮挡体背面（tExit），让巨石/石堆/厚墙本体先被照亮再遮挡其后方区域
+  const raycastFogOccluder = (ox, oz, dx, dz, maxDist) => {
+    let count = 0, bestEnter = maxDist, bestExit = maxDist;
+    const record = (t0, t1) => {
+      if (t0 < bestEnter) { bestEnter = t0; bestExit = t1; }
+      if (count < _hit0.length) {
+        _hit0[count] = t0;
+        _hit1[count] = t1;
+        count++;
+      }
+    };
+    const oList = (B && B.occluders) || globalOccluders;
+    for (let i = 0; i < oList.length; i++) {
+      const o = oList[i];
+      const ex = o.x - ox, ez = o.z - oz;
+      if (Math.abs(ex) > maxDist + o.r || Math.abs(ez) > maxDist + o.r) continue;
+      if (rayCircleSpan(ox, oz, dx, dz, o.x, o.z, o.r, maxDist, _span)) record(_span[0], _span[1]);
+    }
+    const wCaps = (B && B.wallCapsules) || wallCapsules;
+    for (let i = 0; i < wCaps.length; i++) {
+      if (rayHorizontalCapsuleSpan(ox, oz, dx, dz, wCaps[i], maxDist, _span)) record(_span[0], _span[1]);
+    }
+    const rChunks = Math.min(2, Math.ceil(maxDist / CHUNK));
+    const ci0 = clamp(Math.floor((ox + BH) / CHUNK), 0, NCH - 1);
+    const cj0 = clamp(Math.floor((oz + BH) / CHUNK), 0, NCH - 1);
+    for (let dj = -rChunks; dj <= rChunks; dj++) {
+      const cj = cj0 + dj; if (cj < 0 || cj >= NCH) continue;
+      for (let di = -rChunks; di <= rChunks; di++) {
+        const ci = ci0 + di; if (ci < 0 || ci >= NCH) continue;
+        const ch = activeChunks.get(ci + ',' + cj);
+        if (!ch || !ch.occluders) continue;
+        const ocs = ch.occluders.circles;
+        for (let k = 0; k < ocs.length; k++) {
+          const o = ocs[k];
+          if (rayCircleSpan(ox, oz, dx, dz, o.x, o.z, o.r, maxDist, _span)) record(_span[0], _span[1]);
+        }
+        const ops = ch.occluders.capsules;
+        for (let k = 0; k < ops.length; k++) {
+          if (rayCapsuleSpan(ox, oz, dx, dz, ops[k], maxDist, _span)) record(_span[0], _span[1]);
+        }
+      }
+    }
+    if (bestEnter >= maxDist) return maxDist;
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < count; i++) {
+        if (_hit0[i] <= bestExit + 0.2 && _hit1[i] > bestExit) {
+          bestExit = _hit1[i];
+          grew = true;
+        }
+      }
+    }
+    return Math.min(maxDist, bestExit);
+  };
+
   const hasLineOfSight = (x0, z0, x1, z1) => {
     const dx = x1 - x0, dz = z1 - z0;
     const dist = Math.hypot(dx, dz);
@@ -474,7 +618,7 @@ export function buildBoard(seed, index, hooks = {}, kind = 'raid', mapOpts = nul
     seed, index, kind, campR: lay.campR || 0, campWalkR: camp ? lay.campR - 1.2 : 0,
     mapId: lay.mapId || null, mapDef: mapDef || null, covers: lay.covers || [],
     deepBorder, wallSegments, wallCapsules, isBlockedByWall,
-    occluders: globalOccluders, zoneAt, raycastOccluder, hasLineOfSight,
+    occluders: globalOccluders, zoneAt, raycastOccluder, raycastFogOccluder, hasLineOfSight,
     lay, ponds, env, rng, sd, bio, hooks,
     pois: lay.pois, roads: lay.roads, bridges: lay.bridges,
     kx: lay.kx, zc: lay.cave.z, keepY: lay.keep.y, keep: lay.keep, gate: lay.gate, cave: lay.cave,

@@ -5,24 +5,26 @@ import { BIOMES } from '../data/biomes.js';
 import { MON, BIOME_PACKS, AFFIX_KEYS } from '../data/monsters.js';
 import { SHRINE_TYPES } from '../data/items.js';
 import { CAMP_STATIONS } from '../data/camp.js';
+import { getRaidMap, TURBULENCE_META } from '../data/maps.js';
 import { BH, CHUNK, NCH, ROAD_HALF } from '../world/constants.js';
 import { buildBoard, ensureChunksAround, setBoardCasting, disposeBoard } from '../world/terrain.js';
 import { R } from '../render/post.js';
-import { LT, FX, lightFlash, fxPart, fxDust, fxEmbers, fxTimed, addFlame, removeFlame, clearFX } from '../render/fx.js';
-import { clearDebris, shatter } from '../render/rig.js';
+import { snapCamera } from '../render/camera.js';
+import { LT, FX, lightFlash, fxPart, fxTimed, addFlame, removeFlame, clearFX } from '../render/fx.js';
+import { clearDebris } from '../render/rig.js';
 import { setBiomeLook, updateBiomeLook } from '../render/biome-look.js';
-import { G } from './state.js';
+import { G, createLoadingState } from './state.js';
 import { resetFog, revealFogDisc, updateFog, fogExpAt } from './fog.js';
 import { surfaceY, isWalkable, resolveMove } from './physics.js';
 import { recalcHeroStats } from './inventory.js';
 import { createHero } from './hero.js';
-import { spawnArpgMonster, removeArpgMonster, rigMonster } from './combat.js';
+import { spawnArpgMonster, removeArpgMonster } from './combat.js';
 
 export function makeBoardHooks() {
   return {
     onChunkLoaded: (B, ci, cj) => activateChunkEntities(B, ci, cj),
     onChunkUnloaded: (B, ci, cj) => hibernateChunkEntities(B, ci, cj),
-    canUnload: () => G.phase !== 'crumble' && G.phase !== 'rise',
+    canUnload: () => G.phase !== 'loading',
   };
 }
 
@@ -511,7 +513,7 @@ export function enterRiftPortal() {
   if (!G.portal || G.phase !== 'play') return;
   G.advance = true;
   BUS.emit('sfx', { name: 'ignite', x: G.portal.x, z: G.portal.z, gain: 1.1, p: 0.6 });
-  setPhase('crumble');
+  setPhase('loading');
 }
 
 export function updatePortalAndObjective(dt) {
@@ -560,6 +562,48 @@ export function activateBoard(B, lit) {
   FX.groundAt = B.heightAt;
 }
 
+const LOAD_ENTER_MIN_T = 0.14;
+const LOAD_READY_MIN_T = 0.22;
+const LOAD_FADE_OUT_T = 0.30;
+
+export function resolveLoadingMeta(pick) {
+  const p = pick || {};
+  if (p.kind === 'camp') {
+    return {
+      title: '灰烬营地',
+      subtitle: '正在返回营地...',
+      hint: '整理战利品、强化装备并补充物资',
+      accent: '#e8b04a',
+    };
+  }
+  if (p.kind === 'raid_fixed' || (p.mapOpts && p.mapOpts.mapId)) {
+    const md = getRaidMap((p.mapOpts && p.mapOpts.mapId) || G.mapId);
+    return {
+      title: md.name,
+      subtitle: (p.mapOpts && p.mapOpts.tutorial) ? '引导战区 · 正在潜入...' : (md.riskLabel + ' · 正在前往战区...'),
+      hint: md.desc,
+      accent: md.riskCol || '#e8b04a',
+    };
+  }
+  if (G.mapId === 'turbulence') {
+    return {
+      title: TURBULENCE_META.name,
+      subtitle: TURBULENCE_META.riskLabel + ' · 正在进入裂隙...',
+      hint: TURBULENCE_META.desc,
+      accent: TURBULENCE_META.riskCol || '#c69cff',
+    };
+  }
+  const idx = ((p.index != null ? p.index : G.boardIndex) % BIOMES.length + BIOMES.length) % BIOMES.length;
+  const bio = BIOMES[idx];
+  const floorNum = G.level + (G.advance ? 2 : 1);
+  return {
+    title: (bio && bio.name) || '深渊战区',
+    subtitle: '第 ' + floorNum + ' 层 · 正在加载地图...',
+    hint: '搜刮高价值物资并活着抵达撤离点',
+    accent: '#e8b04a',
+  };
+}
+
 export function setPhase(p) {
   G.phase = p;
   G.phaseT = 0;
@@ -567,39 +611,39 @@ export function setPhase(p) {
     BUS.emit('ui:banner', { title: '你倒在了灰烬之中 · 按 R 重试', dur: 6.0, danger: true });
     BUS.emit('sfx', { name: 'beaconOut', x: G.B.beacon.x, z: G.B.beacon.z, gain: 1.0 });
   }
-  if (p === 'crumble') startCrumble();
-  if (p === 'rise') startRise();
+  if (p === 'loading') startLoading();
 }
 
-export function startCrumble() {
-  const B = G.B;
+export function startLoading() {
+  const meta = resolveLoadingMeta(G.nextBoard);
+  G.paused = false;
+  FX.shake = 0;
+  BUS.emit('ui:dropTouches');
+  G.loading = createLoadingState(meta);
+}
+
+function swapToNextBoard() {
   for (const m of G.mons) {
-    if (!m.dead) { shatter(e => rigMonster(e), m, [0, 1.2, 0], { spread: 1.2, life: 1 }); removeArpgMonster(m); }
+    if (m && !m.dead) removeArpgMonster(m);
   }
-  G.mons.length = 0; G.proj.length = 0; G.loot.length = 0; G.orbs.length = 0;
-  G.shrines.length = 0; G.chests.length = 0; G.meteors.length = 0; G.hazards.length = 0;
-  G.portal = null; G.forge = null;
-  for (const f of B.flames) removeFlame(f);
-  B.flames.length = 0;
-  const ax = G.hero ? G.hero.x : B.gate.x, az = G.hero ? G.hero.z : B.gate.z;
-  for (const p of B.pieces) {
-    p.t = 0;
-    const d = Math.hypot(p.cx - ax, p.cz - az);
-    p.delay = 0.08 + sat(1 - d / 56) * 0.75 + rnd() * 0.25;
-    p.vy = 0;
+  if (G.B) {
+    if (G.B.flames) {
+      for (const f of G.B.flames) removeFlame(f);
+      G.B.flames.length = 0;
+    }
+    clearDebris();
+    disposeBoard(G.B);
   }
-  FX.groundAt = () => -500;
   clearFX();
-  setBoardCasting(B, true);
-  BUS.emit('sfx', { name: 'crumble', x: 0, z: 0, gain: 1.2 });
-  FX.shake = 1.1;
-}
+  if (G.advance) {
+    G.level++;
+    G.advance = false;
+  }
 
-export function startRise() {
-  if (G.B) { clearDebris(); disposeBoard(G.B); }
   // nextBoard 指定了种子和类型就用它（回基地时地图不变），否则开一张新的随机地图
   const pick = G.nextBoard || {};
   G.nextBoard = null;
+  const keepHero = !!G.hero;
   const B = G.B = buildBoard(
     pick.seed != null ? pick.seed : G.boardSeed++,
     pick.index != null ? pick.index : G.boardIndex++,
@@ -607,27 +651,80 @@ export function startRise() {
     pick.kind || 'raid_fixed',
     pick.mapOpts || null
   );
-  R.scene.add(B.group);
-  activateBoard(B, false);
-  setBoardCasting(B, true);
-  const ax = B.gate.x, az = B.gate.z;
-  for (const p of B.pieces) {
-    p.t = 0;
-    const d = Math.hypot(p.cx - ax, p.cz - az);
-    p.delay = sat(d / 48) * 0.75 + rnd() * 0.2;
-    p.mesh.visible = false;
-  }
-  BUS.emit('sfx', { name: 'rise', x: 0, z: 0, gain: 1.1 });
-  BUS.emit('ui:banner', { title: B.kind === 'camp' ? '灰烬营地' : B.bio.name, dur: 3.0, danger: false });
+  if (R.scene) R.scene.add(B.group);
+  activateBoard(B, true);
+  setBoardCasting(B, false);
+  if (B.kind === 'camp') populateCamp(B);
+  else populateFloor(B, keepHero);
+  snapCamera(G.hero, B);
+  // 保持 loading 状态，等新地图稳态缓冲完成后再切入 play 淡出遮罩
+  G.phase = 'loading';
+  G.phaseT = 0;
 }
 
 export function updatePhase(dt) {
   G.phaseT += dt;
-  const B = G.B, t = G.phaseT;
+  if (G.phase === 'loading') {
+    if (!G.loading) startLoading();
+    const ld = G.loading;
+    ld.t += dt;
+    ld.stageT += dt;
+    ld.frames++;
+    const enterMin = ld.enterMinT !== undefined ? ld.enterMinT : LOAD_ENTER_MIN_T;
+    const readyMin = ld.readyMinT !== undefined ? ld.readyMinT : LOAD_READY_MIN_T;
+    const fadeDur = Math.max(0.01, ld.fadeDur !== undefined ? ld.fadeDur : LOAD_FADE_OUT_T);
+    if (ld.stage === 'enter') {
+      ld.progress = damp(ld.progress, 0.54, 8, dt);
+      if (ld.frames >= 2 && ld.stageT >= enterMin) {
+        swapToNextBoard();
+        ld.stage = 'ready';
+        ld.stageT = 0;
+        ld.frames = 0;
+        ld.progress = Math.max(ld.progress, 0.72);
+      }
+    } else if (ld.stage === 'ready') {
+      ld.progress = damp(ld.progress, 1, 14, dt);
+      if (ld.frames >= 2 && ld.stageT >= readyMin) {
+        ld.stage = 'fadeOut';
+        ld.stageT = 0;
+        ld.progress = 1;
+        ld.alpha = 1;
+        G.phase = 'play';
+        G.phaseT = 0;
+        snapCamera(G.hero, G.B);
+      }
+    } else if (ld.stage === 'fadeOut') {
+      const u = sat(ld.stageT / fadeDur);
+      ld.alpha = 1 - easeOut(u);
+      if (u >= 1) {
+        G.loading = null;
+        G.phase = 'play';
+        G.phaseT = 0;
+      }
+    }
+  } else if (G.loading) {
+    const ld = G.loading;
+    if (ld.stage === 'fadeOut') {
+      ld.t += dt;
+      ld.stageT += dt;
+      const fadeDur = Math.max(0.01, ld.fadeDur !== undefined ? ld.fadeDur : LOAD_FADE_OUT_T);
+      const u = sat(ld.stageT / fadeDur);
+      ld.alpha = 1 - easeOut(u);
+      if (u >= 1) G.loading = null;
+    } else if (ld.stage === 'manual') {
+      ld.t += dt;
+      ld.stageT += dt;
+    } else {
+      G.loading = null;
+    }
+  }
+
+  const B = G.B;
   updateBiomeLook(dt);
-  LT.envK = damp(LT.envK, G.phase === 'crumble' ? 0 : (G.phase === 'rise' && t < 1.3 ? 0 : 1), 2, dt);
+  LT.envK = damp(LT.envK, 1, 2, dt);
+  if (!B) return;
   LT.beaconMul = damp(LT.beaconMul, B.bio.beacon || 1, 2, dt);
-  const want = G.phase === 'defeat' ? 0.25 : (G.phase === 'rise' ? (t > (B.igniteAt || 1.1) ? 1 : 0) : 1);
+  const want = G.phase === 'defeat' ? 0.25 : 1;
   LT.beaconOn = damp(LT.beaconOn, want, want ? 3 : 1.6, dt);
   LT.beaconLevel = damp(LT.beaconLevel, G.hero ? sat(G.hero.hp / G.hero.maxHp * 0.6 + 0.4) : 0.4, 3, dt);
   if (B.beaconFlame) {
@@ -638,76 +735,19 @@ export function updatePhase(dt) {
   }
   for (let i = 1; i < B.flames.length; i++) {
     const fl = B.flames[i];
-    if (G.phase === 'play' || G.phase === 'defeat') {
-      fl.on = fogExpAt(fl.x, fl.z) > 0.16 ? LT.beaconOn : 0;
-    } else {
-      fl.on = LT.beaconOn;
-    }
+    fl.on = fogExpAt(fl.x, fl.z) > 0.16 ? LT.beaconOn : 0;
   }
   if (G.phase === 'play' && B.pois) {
     for (const poi of B.pois) {
       if (!poi.discovered && fogExpAt(poi.x, poi.z) > 0.20) {
         poi.discovered = true;
-        if (G.scene === 'raid' && G.raidLog) G.raidLog.pois = (G.raidLog.pois || 0) + 1;
-      }
-    }
-  }
-
-  if (G.phase === 'crumble') {
-    let done = true;
-    for (const p of B.pieces) {
-      const u = t - p.delay;
-      if (u < 0) {
-        p.mesh.position.set(p.cx + rr(-0.03, 0.03) * sat(t * 2), p.cy, p.cz + rr(-0.03, 0.03) * sat(t * 2));
-        done = false;
-        continue;
-      }
-      const y = p.cy - 9.5 * u * u - u * 1.4;
-      p.mesh.position.set(p.cx, y, p.cz);
-      p.mesh.rotation.set(p.spin.x * u * 0.5, p.spin.y * u * 0.25, p.spin.z * u * 0.5);
-      if (!p.dusted) {
-        p.dusted = true;
-        fxDust(p.cx, 0, p.cz, 5, 2.2, { speed: 2.5, life: 1.3 });
-        FX.shake = Math.min(1, FX.shake + 0.12);
-      }
-      if (y > -55) done = false; else p.mesh.visible = false;
-    }
-    if (done || t > 3.2) {
-      if (G.advance) { G.level++; G.advance = false; }
-      setPhase('rise');
-    }
-  } else if (G.phase === 'rise') {
-    let done = true;
-    for (const p of B.pieces) {
-      const u = (t - p.delay) / 0.9;
-      if (u < 0) { done = false; continue; }
-      p.mesh.visible = true;
-      if (u >= 1) {
-        p.mesh.position.set(p.cx, p.cy, p.cz);
-        p.mesh.rotation.set(0, 0, 0);
-        if (!p.set) {
-          p.set = true;
-          fxDust(p.cx, p.cy + 0.2, p.cz, 6, 1.8, { speed: 2.2 });
+        if (G.scene === 'raid') {
+          if (G.raidLog) G.raidLog.pois = (G.raidLog.pois || 0) + 1;
+          if (poi.name && (G.runT || 0) > 1.0) {
+            BUS.emit('ui:banner', { title: '发现地标 · ' + poi.name, dur: 2.0, danger: false });
+          }
         }
-        continue;
       }
-      done = false;
-      const e = easeOut(u), k = 1 - e;
-      p.mesh.position.set(p.cx, p.cy - 28 * k, p.cz);
-      p.mesh.rotation.set(p.spin.x * k * 0.55, p.spin.y * k * 0.4, p.spin.z * k * 0.55);
-    }
-    if (done && !B.igniteAt) B.igniteAt = t + 0.15;
-    if (B.igniteAt && t > B.igniteAt && !B.lit) {
-      B.lit = true;
-      BUS.emit('sfx', { name: 'ignite', x: B.beacon.x, z: B.beacon.z, gain: 1.2, p: 1 });
-      lightFlash(B.beacon.x, B.beacon.y + 1, B.beacon.z, 0xffa050, 2400, 0.7, 56);
-      fxEmbers(B.beacon.x, B.beacon.y, B.beacon.z, 45, 0.6);
-      FX.shake = 0.45;
-    }
-    if (B.lit && t > B.igniteAt + 0.45) {
-      setBoardCasting(B, false);
-      if (B.kind === 'camp') populateCamp(B);
-      else populateFloor(B, !!G.hero);
     }
   }
 }

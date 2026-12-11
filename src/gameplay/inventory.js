@@ -21,7 +21,7 @@ export const BAG_ROWS = 4;
 export const BAG_CAP = BAG_COLS * BAG_ROWS;
 
 export const isGearSlot = slot => GEAR_SLOTS.includes(slot);
-export const isLowSalvageable = it => !!(it && !it.questItem && it.slot !== 'consumable' && it.slot !== 'skillbook' && (it.rarity === 'common' || it.rarity === 'magic'));
+export const isLowSalvageable = it => !!(it && !it.questItem && it.slot !== 'consumable' && it.slot !== 'skillbook' && it.junk !== RIFT_KEY.id && (it.rarity === 'common' || it.rarity === 'magic'));
 
 export function consumableStackCap(h, cid) {
   const def = CONSUMABLES[cid];
@@ -1322,7 +1322,9 @@ export function equipItem(item, fromBagIndex = -1, targetSlot = null) {
           if (!h.bag.includes(old)) {
             while (!canFitInBag(h.bag, old) && h.bag.length > 0) {
               const dropped = h.bag.pop();
-              G.gold += Math.max(8, Math.round((dropped.power || 0) * 0.25));
+              clearItemGridPos(dropped);
+              spawnLoot(h.x, h.y, h.z, dropped, { quiet: true });
+              addFloater(h.x, h.y + 1.85, h.z, '背包已满 · 丢弃 ' + itemDisplayName(dropped), '#ffd27a', 0.95);
             }
             if (!placeItemInBag(h.bag, old, { prepend: true })) h.bag.unshift(old);
           }
@@ -1443,24 +1445,36 @@ export function pickupGroundLoot(index) {
   return false;
 }
 
+// 营地里卖出和分解背包物品；局内禁止直接变现，需丢弃或带回营地
 export function salvageItem(bagIndex) {
   const h = G.hero;
-  if (!h || bagIndex < 0 || bagIndex >= h.bag.length) return;
+  if (!h || bagIndex < 0 || bagIndex >= h.bag.length) return false;
+  if (G.scene === 'raid') {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    addFloater(h.x, h.y + 1.8, h.z, '局内不可出售 · 请丢弃或带回营地卖', '#ff9b7a', 1.0);
+    return false;
+  }
   const it = h.bag[bagIndex];
   if (!it || it.questItem) {
     BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
-    return;
+    return false;
   }
   h.bag.splice(bagIndex, 1);
   const val = salvageValue(it);
   G.gold += val;
   BUS.emit('sfx', { name: 'sell', x: h.x, z: h.z, gain: 0.65 });
   addFloater(h.x, h.y + 1.8, h.z, '+' + val + ' 金币', '#f4c842', 1.0);
+  return true;
 }
 
 export function salvageLowRarity() {
   const h = G.hero;
-  if (!h || !h.bag.length) return;
+  if (!h || !h.bag.length) return false;
+  if (G.scene === 'raid') {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    addFloater(h.x, h.y + 1.8, h.z, '局内不可分解 · 请使用丢弃腾格', '#ff9b7a', 1.0);
+    return false;
+  }
   let total = 0, cnt = 0;
   for (let i = h.bag.length - 1; i >= 0; i--) {
     const it = h.bag[i];
@@ -1471,16 +1485,61 @@ export function salvageLowRarity() {
     }
   }
   if (cnt > 0) {
-    G.gold += Math.round(total * (G.scene === 'raid' ? 1 : sellMultOf(CAMP.up, CAMP.lvl)));
+    G.gold += Math.round(total * sellMultOf(CAMP.up, CAMP.lvl));
     BUS.emit('sfx', { name: 'sell', x: h.x, z: h.z, gain: 0.8 });
     addFloater(h.x, h.y + 1.9, h.z, '分解 ' + cnt + ' 件 +' + total + '金', '#f4c842', 1.1);
+    return true;
+  }
+  BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.4 });
+  return false;
+}
+
+// 局内丢弃物品到脚下（不产生金币、可重新拾取）
+export function dropBagItem(bagIndex) {
+  const h = G.hero;
+  if (!h || !h.bag || bagIndex < 0 || bagIndex >= h.bag.length) return null;
+  const it = h.bag[bagIndex];
+  if (!it || it.questItem) {
+    BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.5 });
+    if (it && it.questItem) addFloater(h.x, h.y + 1.8, h.z, '任务核心不可丢弃', '#ff9b7a', 1.0);
+    return null;
+  }
+  h.bag.splice(bagIndex, 1);
+  clearItemGridPos(it);
+  if (it.slot === 'consumable' && it.cid === 'potion') {
+    h.potions = countBagConsumable(h, 'potion');
+  }
+  spawnLoot(h.x, h.y, h.z, it, { quiet: true });
+  BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.5 });
+  addFloater(h.x, h.y + 1.8, h.z, '丢弃 ' + itemDisplayName(it), '#d6c6ac', 0.95);
+  return it;
+}
+
+// 一键丢弃背包里的普通/魔法低价值战利品到脚下（绝不丢裂隙钥匙、消耗品、技能书与任务物）
+export function dropLowRarity() {
+  const h = G.hero;
+  if (!h || !h.bag || !h.bag.length) return 0;
+  let cnt = 0;
+  for (let i = h.bag.length - 1; i >= 0; i--) {
+    const it = h.bag[i];
+    if (!isLowSalvageable(it)) continue;
+    h.bag.splice(i, 1);
+    clearItemGridPos(it);
+    const a = cnt * 1.15;
+    spawnLoot(h.x + Math.cos(a) * 0.4, h.y, h.z + Math.sin(a) * 0.4, it, { quiet: true });
+    cnt++;
+  }
+  if (cnt > 0) {
+    BUS.emit('sfx', { name: 'uiClick', x: h.x, z: h.z, gain: 0.6 });
+    addFloater(h.x, h.y + 1.9, h.z, '丢弃 ' + cnt + ' 件低价物品到地面', '#d6c6ac', 1.05);
   } else {
     BUS.emit('sfx', { name: 'uiDeny', x: h.x, z: h.z, gain: 0.4 });
   }
+  return cnt;
 }
 
 export const BASIC_WEAPON_COST = 45;
-const BASIC_WEAPON_IDS = new Set(['shortbow', 'greatsword', 'emberstaff', 'blade']);
+const BASIC_WEAPON_IDS = new Set(['shortbow', 'greatsword', 'emberstaff', 'club', 'blade']);
 
 // 在营地灰烬铁砧直购指定基础白装（定价高于最高回收价，避免倒卖刷金）
 export function craftBasicWeapon(baseId = 'shortbow') {

@@ -26,7 +26,9 @@ import { genLayout, genCampLayout, CAMP_R } from '../src/world/layout.js';
 import { buildBoard, ensureChunksAround, disposeBoard } from '../src/world/terrain.js';
 import { isWalkable } from '../src/gameplay/physics.js';
 import { FX, clearFX } from '../src/render/fx.js';
+import { CAM, updateCamera, snapCamera } from '../src/render/camera.js';
 import { G, CAMP } from '../src/gameplay/state.js';
+import { resolveLoadingMeta } from '../src/gameplay/floor.js';
 import { FOG, FOG_N, resetFog, updateFog, revealFogDisc } from '../src/gameplay/fog.js';
 import {
   rollItem, recalcHeroStats, salvageItem, rollJunk, rollRandomJunk, safeStore, safeTake, itemPower, itemSummary, itemStatRows,
@@ -35,7 +37,7 @@ import {
 import { itemActions } from '../src/gameplay/item-actions.js';
 import { BASE_UPGRADES, CONTAINERS, CAMP_STATIONS, JUNK, RIFT_KEY, stashCapOf, safeCapOf, upgradeCost, BOUNTY_REROLL, insuranceCost } from '../src/data/camp.js';
 import {
-  newCampState, loadCamp, saveCamp, ensureStarterKit, settleRaid, buyUpgrade, stashFree, returnToCamp,
+  newCampState, loadCamp, saveCamp, ensureStarterKit, settleRaid, buyUpgrade, stashFree, departRaid, returnToCamp,
   ensureBounties, bountyDesc, rerollBounties, insureEquipped, CAMP_SAVE_VERSION,
 } from '../src/gameplay/camp.js';
 import { riftOptions, beginExtract, updateRaid, EXTRACT_TIME } from '../src/gameplay/raid.js';
@@ -43,6 +45,8 @@ import { openContainer, nearestContainer } from '../src/gameplay/containers.js';
 import { DAMAGE_COLORS, spawnDamageNumber, updateFloaters, clearFloaters } from '../src/gameplay/combat-text.js';
 import { hitArpgMonster, pickMonsterAt } from '../src/gameplay/combat.js';
 import { PX } from '../src/ui/pixelfont.js';
+import { U } from '../src/ui/context.js';
+import { drawLoadingOverlay, drawBonfireTower, createLoadingState, showLoading, hideLoading } from '../src/ui/loading.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -291,9 +295,11 @@ test('gameplay: fog skips redundant rebuilds when stationary and invalidates on 
 
 test('gameplay: inventory rolling, salvage gold, and hero stat recalculation stay consistent', () => {
   const prevHero = G.hero;
+  const prevScene = G.scene;
   const prevGold = G.gold;
   const prevFloaters = G.floaters;
   const hero = makeFakeHero();
+  G.scene = 'camp';
   G.hero = hero;
   G.gold = 0;
   G.floaters = [];
@@ -318,6 +324,7 @@ test('gameplay: inventory rolling, salvage gold, and hero stat recalculation sta
   } finally {
     clearFloaters();
     G.hero = prevHero;
+    G.scene = prevScene;
     G.gold = prevGold;
     G.floaters = prevFloaters;
   }
@@ -640,16 +647,20 @@ test('raid: 计时 18:00 预警、20:00 崩塌掉血（不再每 30 秒狂暴）
   }
 });
 
-test('containers: 开箱会掉东西，同一个箱子不能开两次', () => {
-  const prev = { loot: G.loot, level: G.level, scene: G.scene, hero: G.hero, floaters: G.floaters };
+test('containers: 开箱放入容器内弹窗清单且不直喷地面，同一个箱子不能开两次', () => {
+  const prev = { loot: G.loot, containers: G.containers, level: G.level, scene: G.scene, hero: G.hero, floaters: G.floaters };
   try {
     G.scene = 'raid'; G.level = 0; G.loot = []; G.hero = makeFakeHero(); G.floaters = [];
     const box = { kind: 'relic', x: 0, y: 0, z: 0, opened: false };
+    G.containers = [box];
     assert.equal(openContainer(box), true);
     assert.equal(box.opened, true);
-    assert.ok(G.loot.length >= 1);
-    for (const d of G.loot) assert.ok(d.item && d.item.slot);
+    assert.ok(Array.isArray(box.items) && box.items.length >= 1);
+    assert.equal(G.loot.length, 0);
+    for (const it of box.items) assert.ok(it && it.slot);
     assert.equal(openContainer(box), false);
+    assert.equal(nearestContainer(G.hero, 99), box);
+    box.items.length = 0;
     assert.equal(nearestContainer(G.hero, 99), null);
   } finally {
     clearFX();
@@ -830,8 +841,8 @@ test('inventory: 局内能把身上的装备卸到背包，或者直接放进保
   }
 });
 
-test('inventory: 换装一进一出不占新格子，仓库再多也不丢东西；捡到东西直接穿、背包满了才卖最后一件', () => {
-  const prev = { hero: G.hero, scene: G.scene, gold: G.gold };
+test('inventory: 换装一进一出不占新格子，仓库再多也不丢东西；捡到东西直接穿、背包满了才静默丢回地面', () => {
+  const prev = { hero: G.hero, scene: G.scene, gold: G.gold, loot: G.loot };
   try {
     // 基地：仓库里放着 21 件（20 份材料和一件武器），把那件武器换到身上，取走一件放回一件，件数不变
     Object.assign(CAMP, newCampState());
@@ -853,8 +864,9 @@ test('inventory: 换装一进一出不占新格子，仓库再多也不丢东西
     assert.equal(bag.filter(it => it.slot === 'junk').length, 20);
     assert.equal(CAMP.gold, 0);
 
-    // 局内：捡到更好的武器直接穿上，背包满了就把末尾占格物品换成金币腾出对应空位
+    // 局内：捡到更好的武器直接穿上，背包满了就把末尾占格物品静默丢到地面腾出空位
     G.scene = 'raid';
+    G.loot = [];
     const h2 = makeFakeHero(); G.hero = h2;
     h2.equip = { weapon: rollItem(0, 'common', 'weapon', 'blade'), shield: null, armor: null, helm: null };
     const old2 = h2.equip.weapon;
@@ -868,7 +880,8 @@ test('inventory: 换装一进一出不占新格子，仓库再多也不丢东西
     assert.equal(bagUsedCells(h2.bag), BAG_CAP);
     assert.ok(h2.bag.includes(old2));
     assert.ok(!h2.bag.includes(last));
-    assert.ok(G.gold > 0);
+    assert.equal(G.gold, 0);
+    assert.ok(G.loot.some(d => d && d.item === last));
 
     // 局内：从背包里换装（同占位），背包是满的也不卖东西
     G.gold = 0;
@@ -907,21 +920,21 @@ test('item-actions: 每个位置给出能做的事，条件不满足时置灰并
     assert.deepEqual(r.list.map(a => [a.id, a.enabled, a.reason]), [['unequip', false, '背包已满'], ['safeEquip', false, '保险箱已满']]);
     assert.equal(r.item, sword);
 
-    // 背包里的装备：穿戴、放进保险箱、分解；身上已有同部位的会说换下什么
+    // 背包里的装备：穿戴、放进保险箱、丢弃到地面；身上已有同部位的会说换下什么
     h.bag.length = 0; h.safe = [null, null];
     const axe = rollItem(0, 'magic', 'weapon'), gem = rollJunk('gem');
     h.bag.push(axe, gem);
     r = itemActions({ where: 'bag', idx: 0, uid: axe.uid });
-    assert.deepEqual(r.list.map(a => a.id), ['equip', 'safe', 'salvage']);
+    assert.deepEqual(r.list.map(a => a.id), ['equip', 'safe', 'drop']);
     assert.equal(r.list[0].label, '替换穿戴');
     assert.ok(r.list[0].sub.endsWith(sword.name));
-    assert.match(r.list[2].label, /^分解 \+\d+ 金$/);
+    assert.equal(r.list[2].label, '丢弃到地面');
     assert.equal(r.list[2].tone, 'danger');
 
-    // 背包里的材料：放进保险箱、卖出，没有穿戴
+    // 背包里的材料：放进保险箱、丢弃到地面，没有穿戴
     r = itemActions({ where: 'bag', idx: 1 });
-    assert.deepEqual(r.list.map(a => a.id), ['safe', 'salvage']);
-    assert.match(r.list[1].label, /^卖出 \+\d+ 金$/);
+    assert.deepEqual(r.list.map(a => a.id), ['safe', 'drop']);
+    assert.equal(r.list[1].label, '丢弃到地面');
 
     // 下标变了按 uid 找回；uid 对不上就是东西已经不在了
     h.bag.unshift(rollJunk('ore'));
@@ -1007,6 +1020,127 @@ test('camp: 保险只管一局，撤离后要重新投保；阵亡时放在保�
     Object.assign(CAMP, newCampState());
     ensureStarterKit();
     Object.assign(G, prev);
+  }
+});
+
+test('transition: 切图进入 loading 阶段而非碎裂/塔顶运镜，相机直落英雄出生点并显示加载动画', () => {
+  const prevG = {
+    scene: G.scene, phase: G.phase, level: G.level, hero: G.hero, result: G.result,
+    nextBoard: G.nextBoard, loading: G.loading, mapId: G.mapId, runT: G.runT,
+    boardSeed: G.boardSeed, boardIndex: G.boardIndex, advance: G.advance,
+  };
+  const prevCam = { x: CAM.x, y: CAM.y, z: CAM.z, zoom: CAM.zoom, targetZoom: CAM.targetZoom, zoomPulse: CAM.zoomPulse };
+  const prevUi = { W: U.W, H: U.H };
+  Object.assign(CAMP, newCampState());
+  ensureStarterKit();
+  BUS.clear();
+
+  const makeMockCtx = () => {
+    const texts = [];
+    const rects = [];
+    let fills = 0;
+    const grad = { addColorStop() {} };
+    const ctx = {
+      font: '', textAlign: 'left', textBaseline: 'alphabetic',
+      fillStyle: '#fff', strokeStyle: '#000', lineWidth: 1, globalAlpha: 1,
+      save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {},
+      fill() { fills++; }, stroke() {},
+      translate() {}, scale() {}, rotate() {}, moveTo() {}, lineTo() {}, arc() {},
+      rect() {}, strokeRect() {},
+      fillRect(x, y, w, h) { rects.push({ x, y, w, h }); },
+      createLinearGradient() { return grad; },
+      createRadialGradient() { return grad; },
+      fillText(str, x, y) { if (ctx.fillStyle !== '#050407') texts.push({ str: String(str), x, y }); },
+    };
+    return { ctx, texts, rects, getFills: () => fills };
+  };
+
+  try {
+    const phases = [];
+    BUS.on('game:setPhase', p => phases.push(p));
+
+    G.scene = 'camp';
+    G.phase = 'play';
+    G.hero = makeFakeHero();
+    assert.equal(departRaid(), true);
+    assert.equal(phases[0], 'loading');
+
+    G.scene = 'result';
+    G.phase = 'over';
+    G.result = { kind: 'extract' };
+    assert.equal(returnToCamp(), true);
+    assert.equal(phases[1], 'loading');
+
+    // loading 期间或无 hero 时，updateCamera 不应把镜头拉向 B.gate
+    CAM.x = 18; CAM.y = 1.5; CAM.z = -24; CAM.zoom = 1.52; CAM.targetZoom = 1.52; CAM.zoomPulse = 0;
+    updateCamera(0.1, { phase: 'loading', hero: null, B: { gate: { x: 0, z: -80 }, keepY: 4 } });
+    assert.equal(CAM.x, 18);
+    assert.equal(CAM.z, -24);
+    assert.equal(CAM.zoom, 1.52);
+
+    // snapCamera 直接将相机定位到英雄出生点，且缩放保持 targetZoom
+    CAM.zoom = 0.78;
+    CAM.zoomPulse = 0.08;
+    snapCamera({ x: 32, y: 1.2, z: 74 }, { gate: { x: 0, z: -80 }, keepY: 4 });
+    assert.equal(CAM.x, 32);
+    assert.ok(Math.abs(CAM.y - 1.6) < 1e-6);
+    assert.equal(CAM.z, 74);
+    assert.equal(CAM.zoom, CAM.targetZoom);
+    assert.equal(CAM.zoomPulse, 0);
+
+    // 加载元信息与遮罩绘制
+    const campMeta = resolveLoadingMeta({ kind: 'camp' });
+    assert.equal(campMeta.title, '灰烬营地');
+    const raidMeta = resolveLoadingMeta({ kind: 'raid_fixed', mapOpts: { mapId: 'ashen_edge', tutorial: false } });
+    assert.equal(raidMeta.title, '灰烬边陲');
+
+    U.W = 1280; U.H = 720;
+    G.loading = { stage: 'enter', t: 0.1, stageT: 0.1, frames: 1, progress: 0.35, alpha: 1, ...raidMeta };
+    const m1 = makeMockCtx();
+    drawLoadingOverlay(m1.ctx);
+    assert.ok(m1.rects.length > 0);
+    assert.ok(m1.texts.some(t => t.str === '灰烬边陲'));
+    assert.ok(m1.texts.some(t => t.str === raidMeta.subtitle));
+
+    G.loading = null;
+    const m2 = makeMockCtx();
+    drawLoadingOverlay(m2.ctx);
+    assert.equal(m2.rects.length, 0);
+    assert.equal(m2.texts.length, 0);
+
+    // 通用 loading API：showLoading / hideLoading / drawBonfireTower / 显式传入自定义状态
+    const manualLd = showLoading({ stage: 'manual', title: '同步存档', subtitle: '请稍候...', progress: 0.4 });
+    assert.equal(G.loading, manualLd);
+    assert.equal(G.loading.stage, 'manual');
+    assert.equal(G.loading.progress, 0.4);
+    hideLoading();
+    assert.equal(G.loading.stage, 'fadeOut');
+    assert.equal(G.loading.progress, 1);
+    hideLoading(true);
+    assert.equal(G.loading, null);
+
+    const mTower = makeMockCtx();
+    drawBonfireTower(mTower.ctx, 640, 340, { t: 0.5, scale: 1, accent: '#e8b04a', intensity: 1 });
+    assert.ok(mTower.getFills() > 0);
+
+    const mCustom = makeMockCtx();
+    drawLoadingOverlay(mCustom.ctx, createLoadingState({ title: '自定义加载', subtitle: '复用测试', progress: 0.65, alpha: 1 }));
+    assert.ok(mCustom.texts.some(t => t.str === '自定义加载'));
+    assert.ok(mCustom.texts.some(t => t.str === '复用测试'));
+    assert.equal(G.loading, null);
+
+    const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+    assert.ok(indexSrc.includes('id="load"'));
+    assert.ok(indexSrc.includes('class="cw-tower"'));
+    assert.ok(indexSrc.includes('<svg'));
+  } finally {
+    BUS.clear();
+    Object.assign(G, prevG);
+    Object.assign(CAM, prevCam);
+    U.W = prevUi.W;
+    U.H = prevUi.H;
+    Object.assign(CAMP, newCampState());
+    ensureStarterKit();
   }
 });
 

@@ -157,7 +157,8 @@ export function updateArpgMonsters(dt) {
     const dz = h && !h.dead ? h.z - m.z : 0;
     const dist = Math.hypot(dx, dz);
 
-    if (!def.boss && !m.aggro && m.aiState === 'idle' && h && dist > 56) continue;
+    if (!def.boss && !m.aggro && !G.collapse && m.aiState === 'idle' && h && dist > 56) continue;
+    if (!def.boss && !m.aggro && G.collapse && h && dist > 88) continue;
 
     // 4 态感知状态机（驻守/巡逻 -> 警觉 -> 战斗 -> 回归）
     const aiTarget = updateMonsterAI(m, dt, h, B);
@@ -595,6 +596,7 @@ export function drawArpgMonster(m, t) {
       alert: m.alert || 0,
       heavyArmor: m.def.armorType === 'heavy',
       shielded: (m.role === 'guardian' || m.role === 'elite') && (m.shieldBreakT || 0) <= 0,
+      shieldBroken: (m.shieldBreakT || 0) > 0,
       name: barName,
     });
   }

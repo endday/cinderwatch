@@ -1,20 +1,50 @@
 import { TAU, clamp } from '../core/util.js';
 import { STORAGE, STORAGE_KEYS } from '../core/storage.js';
 import { SHRINE_TYPES } from '../data/items.js';
-import { CAMP_STATIONS } from '../data/camp.js';
+import { CAMP_STATIONS, RIFT_KEY } from '../data/camp.js';
 import { BH, CHUNK, NCH, ROAD_HALF } from '../world/constants.js';
 import { R } from '../render/post.js';
 import { AU } from '../audio/synth.js';
 import { G } from '../gameplay/state.js';
 import { FOG, fogExpAt, fogLiveAt } from '../gameplay/fog.js';
-import { U, safeInsets, isCompact, hexCss, toggleFullscreen, toggleMobileLandscape } from './context.js';
+import { U, safeInsets, isCompact, hexCss, toggleFullscreen, toggleMobileLandscape, toggleWorldMap, toggleCtrlMode } from './context.js';
 import { addHit, isHover, textC, pxText, drawPxIcon, drawGothicPanel, drawSocketFrame } from './primitives.js';
+import { openSettings } from './settings.js';
 
 export const MAP_BASE_N = 2 * BH;
 export const RADAR_N = 72;
 
 const _radarCache = { seed: -1, fogVer: -1, qx: -999999, qz: -999999 };
 const _fullCache = { seed: -1, fogVer: -1 };
+
+function drawLootMarker(ctx, px, py, item) {
+  if (!item) return false;
+  const isKey = item.slot === 'junk' && item.junk === RIFT_KEY.id;
+  if (item.questItem) {
+    ctx.fillStyle = '#ff6b2b';
+    ctx.strokeStyle = '#ffe26a';
+    ctx.lineWidth = 1.1;
+    if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+      ctx.beginPath();
+      ctx.moveTo(px, py - 4);
+      ctx.lineTo(px + 4, py);
+      ctx.lineTo(px, py + 4);
+      ctx.lineTo(px - 4, py);
+      if (typeof ctx.closePath === 'function') ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillRect(px - 3, py - 3, 6, 6);
+    }
+    return true;
+  }
+  const rar = item.rarity;
+  if (rar !== 'rare' && rar !== 'legendary' && rar !== 'set' && !isKey) return false;
+  ctx.fillStyle = isKey ? '#6ee7ff' : (rar === 'set' ? '#4ef29a' : (rar === 'legendary' ? '#ff8b2b' : '#ffe04b'));
+  ctx.fillRect(px - 3, py - 1, 6, 2);
+  ctx.fillRect(px - 1, py - 3, 2, 6);
+  return true;
+}
 
 export function bakeMapBase(B) {
   const N = MAP_BASE_N;
@@ -165,6 +195,7 @@ export function drawTopRightSettings(ctx, mapFrameLeft, topY, compact) {
 
   const by2 = by1 + btnS + btnGap;
   const isMob = !!(R && (R.isMobile || R.rot !== 0));
+  let byNext = by2 + btnS + btnGap;
   if (isMob) {
     drawSocketFrame(ctx, btnX, by2, btnS, {
       active: (R && R.rot !== 0) || isHover(btnX, by2, btnS, btnS),
@@ -182,7 +213,30 @@ export function drawTopRightSettings(ctx, mapFrameLeft, topY, compact) {
       title: isFull ? '退出全屏' : '全屏模式',
       body: '切换浏览器全屏显示。',
     });
+
+    const by3 = by2 + btnS + btnGap;
+    const isRmbMove = U.ctrlMode === 'rmb_move';
+    drawSocketFrame(ctx, btnX, by3, btnS, {
+      active: isHover(btnX, by3, btnS, btnS),
+      border: isRmbMove ? '#c99b44' : '#4fa694',
+    });
+    pxText(ctx, isRmbMove ? 'RM' : 'WS', btnX + btnS * 0.5, by3 + Math.round(btnS * 0.34), 0.95, isRmbMove ? '#ffe38e' : '#8ff2dc', 'center');
+    addHit(btnX, by3, btnS, btnS, () => toggleCtrlMode(), {
+      title: isRmbMove ? '操作模式：右键移动 (点切 WASD)' : '操作模式：WASD 动作 (点切右键移动)',
+      body: isRmbMove
+        ? '当前：右键移动 · 左键攻击/蓄力/交互 · 1/C/侧键武技。\n点击切换为：WASD 移动 · 左键攻击/交互 · 右键武技。'
+        : '当前：WASD 移动 · 左键攻击/蓄力/交互 · 右键武技。\n点击切换为：右键移动 · 左键攻击/交互 · 1/C/侧键武技。',
+    });
+    byNext = by3 + btnS + btnGap;
   }
+
+  // 设置：画质、音量、静音、操作模式、全屏都在里面
+  drawSocketFrame(ctx, btnX, byNext, btnS, { active: U.settingsOpen || isHover(btnX, byNext, btnS, btnS) });
+  textC(ctx, '设', btnX + btnS * 0.5, byNext + btnS * 0.5, compact ? 12.5 : 13.5, U.settingsOpen ? '#ffe38e' : '#e8d4a6', 'center', '700');
+  addHit(btnX, byNext, btnS, btnS, () => openSettings(), {
+    title: '设置',
+    body: '画质、音量、静音、操作模式与全屏。',
+  });
 }
 
 export function drawMinimap(ctx) {
@@ -306,11 +360,9 @@ export function drawMinimap(ctx) {
 
   if (G.loot) {
     for (const d of G.loot) {
-      if (!d.item || (d.item.rarity !== 'rare' && d.item.rarity !== 'legendary') || fogExpAt(d.x, d.z) <= 0.14) continue;
+      if (!d.item || fogExpAt(d.x, d.z) <= 0.14) continue;
       const p = toR(d.x, d.z);
-      ctx.fillStyle = d.item.rarity === 'legendary' ? '#ff8b2b' : '#ffe04b';
-      ctx.fillRect(p.x - 3, p.y - 1, 6, 2);
-      ctx.fillRect(p.x - 1, p.y - 3, 2, 6);
+      drawLootMarker(ctx, p.x, p.y, d.item);
     }
   }
 
@@ -354,16 +406,59 @@ export function drawMinimap(ctx) {
     drawRadarEdgeArrow(ctx, G.portal.x, G.portal.z, rcx, rcz, RADAR_N, mx, my, ms, '#62e5ff', '#10202e');
   }
 
-  // 局内的撤离点：探索过以后显示为绿色圆点，不在视野里时在雷达边缘指方向
+  // 局内的撤离点、裂隙异象、先遣遗骸：0:00 起全局清晰可见，不在视野里时在雷达边缘指方向
   if (G.scene !== 'camp') {
     for (const e of G.exits) {
-      if (!e || fogExpAt(e.x, e.z) < 0.14) continue;
+      if (!e || e.alive === false) continue;
       const p = toR(e.x, e.z);
-      ctx.fillStyle = e.kind === 'boss' ? '#8ff2dc' : '#5cf0a0';
+      const col = e.kind === 'seal' ? '#ffb84d' : (e.kind === 'boss' ? '#8ff2dc' : '#5cf0a0');
+      ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3.2, 0, TAU);
+      ctx.arc(p.x, p.y, e.kind === 'seal' ? 3.8 : 3.2, 0, TAU);
       ctx.fill();
-      drawRadarEdgeArrow(ctx, e.x, e.z, rcx, rcz, RADAR_N, mx, my, ms, '#5cf0a0', '#10202e');
+      if (e.kind === 'seal') {
+        ctx.strokeStyle = e.active ? '#fff0a0' : '#784610';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      drawRadarEdgeArrow(ctx, e.x, e.z, rcx, rcz, RADAR_N, mx, my, ms, col, '#10202e');
+    }
+    if (G.anomaly && (!G.anomaly.box || !G.anomaly.box.opened)) {
+      const p = toR(G.anomaly.x, G.anomaly.z);
+      ctx.fillStyle = '#ffd24a';
+      ctx.strokeStyle = '#382208';
+      ctx.lineWidth = 1.1;
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 4.2);
+        ctx.lineTo(p.x + 4.2, p.y);
+        ctx.lineTo(p.x, p.y + 4.2);
+        ctx.lineTo(p.x - 4.2, p.y);
+        if (typeof ctx.closePath === 'function') ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+      }
+      drawRadarEdgeArrow(ctx, G.anomaly.x, G.anomaly.z, rcx, rcz, RADAR_N, mx, my, ms, '#ffd24a', '#241808');
+    }
+    for (const c of G.corpses || []) {
+      if (!c || c.role !== 'playerCorpse' || c.looted) continue;
+      const p = toR(c.x, c.z);
+      ctx.strokeStyle = '#5cf2ff';
+      ctx.lineWidth = 2;
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+        ctx.beginPath();
+        ctx.moveTo(p.x - 3.5, p.y - 3.5);
+        ctx.lineTo(p.x + 3.5, p.y + 3.5);
+        ctx.moveTo(p.x + 3.5, p.y - 3.5);
+        ctx.lineTo(p.x - 3.5, p.y + 3.5);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#5cf2ff';
+        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+      }
+      drawRadarEdgeArrow(ctx, c.x, c.z, rcx, rcz, RADAR_N, mx, my, ms, '#5cf2ff', '#0c2028');
     }
   }
 
@@ -388,19 +483,18 @@ export function drawMinimap(ctx) {
 
   ctx.fillStyle = 'rgba(18,14,22,0.78)';
   ctx.fillRect(mx + ms - 28, my + ms - 13, 27, 12);
-  pxText(ctx, 'MAP', mx + ms - 14.5, my + ms - 10.5, 0.85, '#ecd295', 'center');
+  textC(ctx, '地图', mx + ms - 14.5, my + ms - 7, 9, '#ecd295', 'center', '700');
   ctx.restore();
 
   ctx.strokeStyle = U.worldMapOpen ? '#ffd878' : '#4f3b21';
   ctx.lineWidth = 1;
   ctx.strokeRect(mx + 0.5, my + 0.5, ms - 1, ms - 1);
   addHit(mx, my, ms, ms, () => {
-    U.worldMapOpen = !U.worldMapOpen;
-    if (U.worldMapOpen) { U.invOpen = false; U.forgeOpen = false; }
+    toggleWorldMap();
   }, { title: G.B.kind === 'camp' ? '基地地图' : '全层大地图', body: '点击展开 ' + (2 * BH) + '×' + (2 * BH) + ' ' + (G.B.kind === 'camp' ? '基地' : '全层') + '地形与地标。' });
 
   const campMap = G.B.kind === 'camp';
-  const bioName = campMap ? '灰烬营地' : (G.B.bio ? G.B.bio.name : 'Ash Isle');
+  const bioName = campMap ? '灰烬营地' : (G.B.bio ? G.B.bio.name : '灰烬边陲');
   pxText(ctx, campMap ? '基地 · ' + bioName : 'F' + (G.level + 1) + ' · ' + bioName, mx + ms * 0.5, my + ms + 11, 1, '#c9b386', 'center');
 }
 
@@ -423,7 +517,7 @@ export function drawWorldMapModal(ctx) {
   drawGothicPanel(ctx, px, py, pw, ph, { border: '#a37736', glow: true, cornerSize: 10 });
   addHit(px, py, pw, ph, () => {});
 
-  const bioNm = G.B.bio ? G.B.bio.name : 'Ash Isle';
+  const bioNm = G.B.bio ? G.B.bio.name : '灰烬边陲';
   const totCells = Math.max(1, FOG.worldN * FOG.worldN);
   const expPct = clamp(Math.round((FOG.exploredCells / totCells) * 100), 1, 100);
   const campMap = G.B.kind === 'camp';
@@ -432,7 +526,7 @@ export function drawWorldMapModal(ctx) {
   const cxBtn = px + pw - 32, cyBtn = py + 7;
   drawSocketFrame(ctx, cxBtn, cyBtn, 24, { active: isHover(cxBtn, cyBtn, 24, 24) });
   pxText(ctx, 'X', cxBtn + 12, cyBtn + 6, 1.15, '#e8c488', 'center');
-  addHit(cxBtn, cyBtn, 24, 24, () => { U.worldMapOpen = false; });
+  addHit(cxBtn, cyBtn, 24, 24, () => { U.worldMapOpen = false; }, null, { close: true, pad: 7 });
 
   const N = MAP_BASE_N;
   if (_fullCache.seed !== G.B.seed || _fullCache.fogVer !== FOG.version) {
@@ -518,6 +612,14 @@ export function drawWorldMapModal(ctx) {
     }
   }
 
+  if (G.loot) {
+    for (const d of G.loot) {
+      if (!d.item || fogExpAt(d.x, d.z) <= 0.14) continue;
+      const p = worldToMap(d.x, d.z, mx, my, mapS);
+      drawLootMarker(ctx, p.x, p.y, d.item);
+    }
+  }
+
   if (G.B.deepBorder && G.B.deepBorder.gates) {
     const z0 = G.B.deepBorder.z;
     for (const gate of G.B.deepBorder.gates) {
@@ -564,17 +666,57 @@ export function drawWorldMapModal(ctx) {
     textC(ctx, campMap ? '出发门' : '裂隙', p.x, p.y - 11, 10, '#72ebff', 'center', '700');
   }
 
-  // 撤离点：走到附近后显示；需要钥匙的用另一种颜色
+  // 撤离点、裂隙异象、先遣遗骸：全局清晰可见，方便战术路线规划
   if (!campMap) {
     for (const e of G.exits) {
-      if (!e || fogExpAt(e.x, e.z) < 0.14) continue;
+      if (!e || e.alive === false) continue;
       const p = worldToMap(e.x, e.z, mx, my, mapS);
+      const isSeal = e.kind === 'seal';
       const key = e.need === 'key';
-      ctx.fillStyle = e.kind === 'boss' ? '#8ff2dc' : (key ? '#5cf0a0' : '#7dffb0');
+      const col = isSeal ? '#ffb84d' : (e.kind === 'boss' ? '#8ff2dc' : (key ? '#5cf0a0' : '#7dffb0'));
+      ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3.6, 0, TAU);
+      ctx.arc(p.x, p.y, isSeal ? 4.2 : 3.6, 0, TAU);
       ctx.fill();
-      textC(ctx, key ? '撤离·钥匙' : '撤离', p.x, p.y - 10, 9.5, '#8ff2c0', 'center', '700');
+      const lbl = isSeal ? '封印祭坛' : (key ? '撤离·钥匙' : '撤离');
+      textC(ctx, lbl, p.x, p.y - 10, 9.5, isSeal ? '#ffd175' : '#8ff2c0', 'center', '700');
+    }
+    if (G.anomaly && (!G.anomaly.box || !G.anomaly.box.opened)) {
+      const p = worldToMap(G.anomaly.x, G.anomaly.z, mx, my, mapS);
+      ctx.fillStyle = '#ffd24a';
+      ctx.strokeStyle = '#382208';
+      ctx.lineWidth = 1.2;
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 5);
+        ctx.lineTo(p.x + 5, p.y);
+        ctx.lineTo(p.x, p.y + 5);
+        ctx.lineTo(p.x - 5, p.y);
+        if (typeof ctx.closePath === 'function') ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+      }
+      textC(ctx, '异象', p.x, p.y - 11, 9.5, '#ffd24a', 'center', '700');
+    }
+    for (const c of G.corpses || []) {
+      if (!c || c.role !== 'playerCorpse' || c.looted) continue;
+      const p = worldToMap(c.x, c.z, mx, my, mapS);
+      ctx.strokeStyle = '#5cf2ff';
+      ctx.lineWidth = 2.2;
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+        ctx.beginPath();
+        ctx.moveTo(p.x - 4, p.y - 4);
+        ctx.lineTo(p.x + 4, p.y + 4);
+        ctx.moveTo(p.x + 4, p.y - 4);
+        ctx.lineTo(p.x - 4, p.y + 4);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#5cf2ff';
+        ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+      }
+      textC(ctx, '遗骸', p.x, p.y - 11, 9.5, '#5cf2ff', 'center', '700');
     }
   }
 
@@ -601,5 +743,5 @@ export function drawWorldMapModal(ctx) {
   ctx.strokeStyle = '#70542b';
   ctx.lineWidth = 1.2;
   ctx.strokeRect(mx + 0.5, my + 0.5, mapS - 1, mapS - 1);
-  textC(ctx, '白:英雄 · 方:地标 · 红点:怪 · 金块:精英 · 红圆:首领 · 蓝圈:裂隙 · 绿圆:撤离 · 橙方:圣物匣', px + pw * 0.5, py + ph - 14, 9.5, '#b5a68a', 'center');
+  textC(ctx, '白:英雄 · 方:地标 · 红圆:首领 · 蓝圈:裂隙 · 绿圆:撤离 · 橙圆:封印 · 金菱:异象 · 青叉:遗骸 · 橙方:圣物匣', px + pw * 0.5, py + ph - 14, 9, '#b5a68a', 'center');
 }

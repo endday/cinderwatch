@@ -9,18 +9,46 @@ import { CAM } from './camera.js';
 export const LT = {
   hemi: null, moon: null, moonDir: new THREE.Vector3(14, 44, -34), fill: null, beacon: null, flashes: [], torches: [], env: [], envSrc: [], envK: 0,
   beaconBase: 1500, beaconMul: 1, beaconLevel: 1, bp: new THREE.Vector3(), tick: 0, shadowsAt: -1, beaconGutter: 0, beaconOn: 1, cold: 0,
+  shadowScale: 1,
 };
+
+function setShadowSize(light, size) {
+  const sh = light.shadow;
+  if (sh.mapSize.x === size) return;
+  sh.mapSize.set(size, size);
+  // 尺寸变了要丢掉旧贴图，three.js 下一次刷新时按新尺寸重建
+  if (sh.map) { sh.map.dispose(); sh.map = null; }
+}
+
+// 把当前画质档位的阴影参数落到两盏投影灯上；运行中切档也走这里
+export function applyShadowQuality() {
+  const cfg = R.tierCfg;
+  if (!cfg || !LT.moon || !LT.beacon) return;
+  // 高档保持现状（触屏 ×0.75）；中 / 低直接用档位里的边长
+  const k = R.tier === 'high' ? LT.shadowScale : 1;
+  setShadowSize(LT.moon, cfg.moon * k);
+  const on = cfg.beacon > 0;
+  if (on) setShadowSize(LT.beacon, cfg.beacon * k);
+  if (LT.beacon.castShadow !== on) {
+    LT.beacon.castShadow = on;
+    // 关掉后顺手释放点光阴影贴图（1024 时是 4096×2048 的图集），下次打开按新尺寸重建
+    if (!on && LT.beacon.shadow.map) { LT.beacon.shadow.map.dispose(); LT.beacon.shadow.map = null; }
+  }
+}
 
 export function initLights() {
   const S = R.scene;
   LT.hemi = new THREE.HemisphereLight(0x6d83bd, 0x1c1f2a, 1.15); S.add(LT.hemi);
   const sm = (typeof window !== 'undefined' && window.matchMedia && matchMedia('(pointer: coarse)').matches) ? 0.75 : 1;
-  const moon = LT.moon = new THREE.DirectionalLight(0xa9c0f6, 1.55); moon.castShadow = true; moon.shadow.mapSize.set(2048 * sm, 2048 * sm);
+  LT.shadowScale = sm;
+  const moon = LT.moon = new THREE.DirectionalLight(0xa9c0f6, 1.55); moon.castShadow = true;
   const sc = moon.shadow.camera; sc.left = -25; sc.right = 25; sc.top = 25; sc.bottom = -25; sc.near = 5; sc.far = 140; moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.06;
   S.add(moon); S.add(moon.target);
   LT.fill = new THREE.DirectionalLight(0x4a5f96, 0.3); LT.fill.position.set(30, 14, 34); S.add(LT.fill);
-  const b = LT.beacon = new THREE.PointLight(0xff8a3a, 0, 80, 2); b.castShadow = true; b.shadow.mapSize.set(1024 * sm, 1024 * sm);
+  const b = LT.beacon = new THREE.PointLight(0xff8a3a, 0, 80, 2); b.castShadow = true;
   b.shadow.camera.near = 0.5; b.shadow.camera.far = 80; b.shadow.bias = -0.004; b.shadow.normalBias = 0.05; S.add(b);
+  applyShadowQuality();
+  if (!R.onTier.includes(applyShadowQuality)) R.onTier.push(applyShadowQuality);
   for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xffc070, 0, 22, 2); S.add(l); LT.flashes.push({ l, t: 1, dur: 1, i0: 0 }); }
   for (let i = 0; i < 5; i++) { const l = new THREE.PointLight(0xff9a50, 0, 7, 2); S.add(l); LT.torches.push({ l, owner: null, cur: 0 }); }
   for (let i = 0; i < 3; i++) { const l = new THREE.PointLight(0xff5a1e, 0, 9, 2); S.add(l); LT.env.push(l); }
